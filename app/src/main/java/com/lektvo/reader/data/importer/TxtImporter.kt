@@ -235,7 +235,7 @@ class TxtImporter(
      * 二进制文件改扩展名的判定：最好的候选仍然解出大量替换字符/控制字符。
      */
     private fun looksLikeText(sample: ByteArray, encoding: TextEncoding): Boolean =
-        EncodingDetector.score(sample, encoding) > 0.02
+        EncodingDetector.printableRatio(sample, encoding) > 0.75
 
     private fun scan(file: File, encoding: TextEncoding): ScanResult =
         scanner.scan({ file.inputStream() }, encoding)

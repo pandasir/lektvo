@@ -28,11 +28,14 @@ object EncodingDetector {
     const val SAMPLE_LIMIT = 64 * 1024
 
     private const val HANZI_MIN_RATIO = 0.60
+    private const val ASCII_MIN_RATIO = 0.90
+    private const val LATIN_MAX_HANZI = 0.02
     private const val MIN_MARGIN = 0.05
     private const val STRICT_BONUS = 0.05
     private const val REPLACEMENT_PENALTY = 2.0
     private const val CONTROL_PENALTY = 1.0
     private const val NEWLINE_PENALTY = 0.5
+    private const val WHITESPACE_PENALTY = 0.6
     private const val MIN_RELIABLE_SAMPLE = 256
 
     /** 分数相同时的偏好顺序：同一份文本能被多种编码「合法」解出时，UTF-8 最可能是原意。 */
@@ -70,9 +73,15 @@ object EncodingDetector {
         }
         val best = candidates.first()
         val runnerUp = candidates.getOrNull(1)
+        val (hanziRatio, asciiRatio, wsRatio) = ratios(sample, best.encoding)
+        val looksChinese = hanziRatio >= HANZI_MIN_RATIO
+        val looksLatin = asciiRatio >= ASCII_MIN_RATIO && hanziRatio <= LATIN_MAX_HANZI && wsRatio >= 0.01
         val confidence = when {
             // 样本太短，任何判断都不值得采信
             sample.size < MIN_RELIABLE_SAMPLE -> EncodingConfidence.LOW
+            // 既不像中文正文，也不像纯西文正文（典型是把 Latin-1 的欧洲语文误读成 GBK：
+            // 单词被拆出零散的汉字，两种语言混在一起）——这种情况下必须提示用户
+            !looksChinese && !looksLatin -> EncodingConfidence.LOW
             // 一个汉字都没有，说明样本不是中文正文（纯 ASCII / 空文件），交给用户决定
             best.score < HANZI_MIN_RATIO -> EncodingConfidence.LOW
             runnerUp == null -> EncodingConfidence.HIGH
@@ -109,26 +118,74 @@ object EncodingDetector {
     fun score(sample: ByteArray, encoding: TextEncoding): Double {
         val text = decodeLenient(sample, encoding)
         if (text.isEmpty()) return 0.0
-        var hanzi = 0
+        var expected = 0
         var replacement = 0
         var control = 0
+        var whitespace = 0
         for (ch in text) {
             when {
                 ch == '\uFFFD' -> replacement++
-                isHanzi(ch) -> hanzi++
+                ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' -> whitespace++
+                isHanzi(ch) -> expected++
+                // 中文之外的书（英文/拉美文）同样是合法正文：可打印 ASCII、CJK 标点、拉丁重音字母
+                ch in ' '..'~' -> expected++
+                ch in '\u3000'..'\u303F' || ch in '\uFF00'..'\uFF65' -> expected++
                 isControl(ch) -> control++
             }
         }
         val total = text.length.toDouble()
-        val base = hanzi / total -
+        val base = (expected + whitespace) / total -
             REPLACEMENT_PENALTY * (replacement / total) -
             CONTROL_PENALTY * (control / total)
         val bonus = if (strictlyDecodable(sample, encoding)) STRICT_BONUS else 0.0
         // 原始字节里有换行、解出来却没有换行，说明换行字节被当成了多字节字符的一部分（典型是
         // 把 UTF-8/GBK 文本误读成 UTF-16）。这是区分 UTF-16 假阳性的关键信号。
         val lostNewlines = sample.any { it == 0x0A.toByte() } && !text.contains('\n')
+        // 同理：原文里空格占一定比例，解出来却几乎没有空白，说明空格字节被当成多字节字符吃掉了。
+        // 这是把英文 ASCII 文本误判成 UTF-16 的典型特征。
+        val lostWhitespace = sample.count { it == 0x20.toByte() } > sample.size * 0.02 &&
+            whitespace / total < 0.005
         val newlinePenalty = if (lostNewlines) NEWLINE_PENALTY else 0.0
-        return base + bonus - newlinePenalty
+        val whitespacePenalty = if (lostWhitespace) WHITESPACE_PENALTY else 0.0
+        return base + bonus - newlinePenalty - whitespacePenalty
+    }
+
+    /**
+     * 解码后「可打印字符」的占比，用来判断一个文件到底是不是文本（任务 4.5 的二进制拦截）。
+     * 与 [score] 解耦：score 负责「选哪个编码」，这里只回答「像不像文本」。
+     */
+    fun printableRatio(sample: ByteArray, encoding: TextEncoding): Double {
+        val text = decodeLenient(sample, encoding)
+        if (text.isEmpty()) return 0.0
+        var printable = 0
+        for (ch in text) {
+            val ok = ch == '\n' || ch == '\r' || ch == '\t' ||
+                ch in ' '..'~' ||
+                isHanzi(ch) ||
+                ch in '\u3000'..'\u303F' ||
+                ch in '\uFF00'..'\uFF65' ||
+                ch in '\u2010'..'\u201F'
+            if (ok) printable++
+        }
+        return printable.toDouble() / text.length
+    }
+
+    /** 解码后的汉字 / 可打印 ASCII / 空白 三者占比。 */
+    private fun ratios(sample: ByteArray, encoding: TextEncoding): Triple<Double, Double, Double> {
+        val text = decodeLenient(sample, encoding)
+        if (text.isEmpty()) return Triple(0.0, 0.0, 0.0)
+        var hanzi = 0
+        var ascii = 0
+        var ws = 0
+        for (ch in text) {
+            when {
+                isHanzi(ch) -> hanzi++
+                ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' -> ws++
+                ch in ' '..'~' -> ascii++
+            }
+        }
+        val total = text.length.toDouble()
+        return Triple(hanzi / total, ascii / total, ws / total)
     }
 
     fun isHanzi(ch: Char): Boolean =

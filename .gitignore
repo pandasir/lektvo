@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# Android
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+output.json
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Kotlin
+.kotlin/
+
+# 本地测试产物
+*.hprof

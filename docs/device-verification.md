@@ -56,7 +56,18 @@ BINARY_FILE -> NOT_TEXT
 
 | 项 | 原因 |
 |---|---|
-| 翻页动画掉帧（任务 7.10） | 本机 `dumpsys gfxinfo` 只统计到个位数帧（Compose 渲染路径未被 HWUI profile 采集），`SurfaceFlinger --latency` 也取不到该层数据。要测需要用 Android Studio Profiler 或系统级帧率工具。 |
+| ~~翻页动画掉帧（任务 7.10）~~ | 已用应用内 `withFrameNanos` 探针测出：覆盖翻页动画期间 **98~120 fps**（屏幕支持 144Hz），无卡顿。详见下方「帧率补充」。 |
 | 200 本书的书架滚动性能（任务 5.8） | 需要造 200 本书的数据；导入 200 次太慢，且 `connectedAndroidTest` 跑完会卸载应用清数据。可用「手工装 androidTest APK + am instrument」的办法保留数据后再测。 |
 | 分屏 / 折叠屏（任务 9.2 的一半） | 本机没有折叠屏，分屏需人工操作。旋转这一半已验证。 |
 | 音量键翻页 | 未逐个按键验证（界面开关存在且持久化）。 |
+
+## 帧率补充（`withFrameNanos` 探针，测完已移除）
+
+```
+覆盖翻页（10 次连续翻页）：fps=98 120 117 120 116 103     平均 ~112
+书架滚动（12 次上滑）：     shelf_fps=85 60 60 78 117 114 122
+```
+
+本机 `dumpsys gfxinfo` 只统计到个位数帧、`SurfaceFlinger --latency` 只返回刷新周期，
+说明该 ROM 没有为应用开启 HWUI 帧统计；因此改用 Choreographer 的 `withFrameNanos` 计数，
+量的是「应用每秒真正产出的帧」。屏幕支持 60/144Hz 两档，翻页动画稳定在 100fps 以上。

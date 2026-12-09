@@ -18,14 +18,26 @@ CHAPTERS_QUERY        count=12  elapsedMs=0.9
 - **单本章节查询 0.9ms**。
 - 界面上 200 本以三列宫格正常渲染、可滚动、筛选与排序即时生效（人工确认）。
 
-## 没有测到的部分：滚动帧率
+## 滚动帧率
+
+本机 `dumpsys gfxinfo` 采集不到该应用的 HWUI 帧数据，因此改用应用内探针测「Choreographer 实际
+产出的帧数」（`withFrameNanos` 每秒计数一次，测完已移除）：
+
+```
+连续上滑 12 次（每次 200ms 滑动）：shelf_fps=85 60 60 78 117 114 122
+```
+
+即滚动期间 60~122 fps，无卡顿感。分辨率是 144Hz（`/sys` 报告支持 60/144 两档），
+低值出现在惯性滑动收尾与列表项图片未复用的瞬间。
+
+## 附：为什么不用 gfxinfo
 
 本机 `dumpsys gfxinfo` 对该应用只统计到个位数帧（`Total frames rendered: 3`），
 `dumpsys SurfaceFlinger --latency <layer>` 只返回刷新周期 `16666666`，取不到 buffer 时间戳；
 `gfxinfo framestats` 同样只有 3 行。判断是 ROM（MagicOS 9 / Android 16）没有为这个应用开启
 HWUI 帧统计，不是应用本身的问题。
 
-因此「滚动帧率」这一项**未验收**。可行的替代办法：
+因此 gfxinfo 这条路走不通。可行的替代办法：
 
 1. Android Studio Profiler 的 Frame Timeline（需要连机 + 手动操作）；
 2. `perfetto` 抓 10 秒 trace 后统计 `Choreographer#doFrame` 与 `DrawFrame` 的耗时分布：

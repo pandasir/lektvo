@@ -24,10 +24,23 @@ data class PageSpec(
  */
 object PageBreaker {
 
-    fun pack(lines: List<LineMetrics>, pageHeight: Float, textLength: Int): List<PageSpec> {
-        if (lines.isEmpty() || pageHeight <= 0f) return emptyList()
+    fun pack(lines: List<LineMetrics>, pageHeight: Float, textLength: Int): List<PageSpec> =
+        packFrom(lines, pageHeight, textLength, fromLine = 0, indexOffset = 0)
+
+    /**
+     * 从第 [fromLine] 行开始继续装页，用于「先出首页、后台补齐」（见 design.md D5）。
+     * [indexOffset] 让补齐出来的页沿用正确的页码。
+     */
+    fun packFrom(
+        lines: List<LineMetrics>,
+        pageHeight: Float,
+        textLength: Int,
+        fromLine: Int,
+        indexOffset: Int,
+    ): List<PageSpec> {
+        if (lines.isEmpty() || pageHeight <= 0f || fromLine >= lines.size) return emptyList()
         val pages = mutableListOf<PageSpec>()
-        var startLine = 0
+        var startLine = fromLine
         while (startLine < lines.size) {
             val pageTop = lines[startLine].top
             var endLine = startLine
@@ -37,7 +50,7 @@ object PageBreaker {
             val startChar = lines[startLine].start
             val endChar = if (endLine + 1 < lines.size) lines[endLine + 1].start else textLength
             pages += PageSpec(
-                index = pages.size,
+                index = indexOffset + pages.size,
                 startChar = startChar,
                 endChar = endChar,
                 startSource = -1,

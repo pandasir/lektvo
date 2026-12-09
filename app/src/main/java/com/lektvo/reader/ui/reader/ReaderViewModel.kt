@@ -8,6 +8,7 @@ import com.lektvo.reader.domain.model.Book
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.PageBreaker
+import com.lektvo.reader.domain.reader.ChapterLayout
 import com.lektvo.reader.domain.reader.Paginated
 import com.lektvo.reader.domain.reader.PaginationEngine
 import com.lektvo.reader.domain.reader.ReaderSettings
@@ -61,7 +62,7 @@ class ReaderViewModel(
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
     private val engine = PaginationEngine()
-    private val pageCache = LruCache<String, Paginated>(3)
+    private val layoutCache = LruCache<String, ChapterLayout>(3)
     private val typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
 
     private var viewportWidth = 0
@@ -69,6 +70,8 @@ class ReaderViewModel(
     private var density = 3f
     private var scaledDensity = 3f
     private var saveJob: Job? = null
+    private var completionJob: Job? = null
+    private var loadToken = 0
 
     init {
         viewModelScope.launch {
@@ -132,64 +135,96 @@ class ReaderViewModel(
         val chapter = chapters.getOrNull(index) ?: return
         if (viewportWidth <= 0) return
         val settings = _state.value.settings
-        val key = "${chapter.ordinal}:${settings.configHash()}:$viewportWidth:$viewportHeight"
+        val key = cacheKey(chapter.ordinal, settings)
+        val token = ++loadToken
 
         if (useCache) {
-            pageCache[key]?.let { cached ->
-                _state.update {
-                    it.copy(
-                        chapterIndex = index,
-                        chapterTitle = chapter.title,
-                        paginated = cached,
-                        pageIndex = PageBreaker.pageOf(
-                            cached.pages,
-                            cached.displayText.displayOf(targetSourceOffset),
-                        ),
-                        loading = false,
-                    )
-                }
+            layoutCache[key]?.let { cached ->
+                publish(index, chapter, Paginated(cached, engine.pack(cached), complete = true), targetSourceOffset)
+                prefetch(chapters.getOrNull(index + 1), settings)
+                scheduleSave()
                 return
             }
         }
 
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
-            val paginated = withContext(Dispatchers.Default) {
-                engine.paginate(
-                    chapterText = text,
-                    settings = settings,
-                    widthPx = viewportWidth,
-                    heightPx = viewportHeight,
-                    density = density,
-                    scaledDensity = scaledDensity,
-                    typeface = typeface,
+            if (token != loadToken) return@launch
+
+            // 超长章节先排前缀，首屏立刻可见；整章排版在后台补全（见 design.md D5）
+            if (text.length > LARGE_CHAPTER_CHARS) {
+                val prefix = withContext(Dispatchers.Default) {
+                    engine.layout(
+                        chapterText = text,
+                        settings = settings,
+                        widthPx = viewportWidth,
+                        heightPx = viewportHeight,
+                        density = density,
+                        scaledDensity = scaledDensity,
+                        typeface = typeface,
+                        maxChars = PREFIX_CHARS,
+                    )
+                }
+                if (token != loadToken) return@launch
+                publish(
+                    index,
+                    chapter,
+                    Paginated(prefix, engine.pack(prefix), complete = false),
+                    targetSourceOffset,
                 )
             }
-            pageCache.put(key, paginated)
-            _state.update {
-                it.copy(
-                    chapterIndex = index,
-                    chapterTitle = chapter.title,
-                    paginated = paginated,
-                    pageIndex = PageBreaker.pageOf(paginated.pages, paginated.displayText.displayOf(targetSourceOffset)),
-                    loading = false,
-                )
+
+            completionJob = viewModelScope.launch {
+                val full = withContext(Dispatchers.Default) {
+                    engine.layout(
+                        chapterText = text,
+                        settings = settings,
+                        widthPx = viewportWidth,
+                        heightPx = viewportHeight,
+                        density = density,
+                        scaledDensity = scaledDensity,
+                        typeface = typeface,
+                    )
+                }
+                if (token != loadToken) return@launch
+                layoutCache.put(key, full)
+                val keepSource = _state.value.paginated?.pages
+                    ?.getOrNull(_state.value.pageIndex)?.startSource ?: targetSourceOffset
+                publish(index, chapter, Paginated(full, engine.pack(full), complete = true), keepSource)
+                prefetch(chapters.getOrNull(index + 1), settings)
+                scheduleSave()
             }
-            // 预热下一章
-            chapters.getOrNull(index + 1)?.let { prefetch(it, settings) }
-            scheduleSave()
         }
     }
 
-    private fun prefetch(chapter: Chapter, settings: ReaderSettings) {
-        val key = "${chapter.ordinal}:${settings.configHash()}:$viewportWidth:$viewportHeight"
-        if (pageCache[key] != null) return
+    private fun publish(index: Int, chapter: Chapter, paginated: Paginated, targetSourceOffset: Int) {
+        _state.update {
+            it.copy(
+                chapterIndex = index,
+                chapterTitle = chapter.title,
+                paginated = paginated,
+                pageIndex = PageBreaker.pageOf(
+                    paginated.pages,
+                    paginated.displayText.displayOf(targetSourceOffset),
+                ),
+                loading = false,
+            )
+        }
+    }
+
+    private fun cacheKey(ordinal: Int, settings: ReaderSettings): String =
+        "$ordinal:${settings.configHash()}:$viewportWidth:$viewportHeight"
+
+    private fun prefetch(chapter: Chapter?, settings: ReaderSettings) {
+        if (chapter == null) return
+        val key = cacheKey(chapter.ordinal, settings)
+        if (layoutCache[key] != null) return
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
-            val paginated = withContext(Dispatchers.Default) {
-                engine.paginate(text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface)
+            val layout = withContext(Dispatchers.Default) {
+                engine.layout(text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface)
             }
-            pageCache.put(key, paginated)
+            layoutCache.put(key, layout)
         }
     }
 
@@ -198,6 +233,17 @@ class ReaderViewModel(
     fun nextPage(): Boolean {
         val current = _state.value
         val paginated = current.paginated ?: return false
+        if (!paginated.complete && current.pageIndex >= paginated.pageCount - 1) {
+            // 已到已算完的最后一页：等后台补全后继续
+            val job = completionJob
+            if (job != null) {
+                viewModelScope.launch {
+                    job.join()
+                    if (_state.value.chapterIndex == current.chapterIndex) nextPage()
+                }
+                return true
+            }
+        }
         return if (current.pageIndex < paginated.pageCount - 1) {
             _state.update { it.copy(pageIndex = it.pageIndex + 1, boundaryHint = null) }
             scheduleSave()
@@ -299,3 +345,6 @@ class ReaderViewModel(
         viewModelScope.launch { persistProgress() }
     }
 }
+
+private const val LARGE_CHAPTER_CHARS = 20_000
+private const val PREFIX_CHARS = 8_000

@@ -38,7 +38,10 @@ class PaginationEngine {
         }
     }
 
-    fun paginate(
+    /**
+     * 只做排版，不分页。[maxChars] 非空时只排前缀（在段落边界截断），用于超长章节先出首页。
+     */
+    fun layout(
         chapterText: String,
         settings: ReaderSettings,
         widthPx: Int,
@@ -46,8 +49,12 @@ class PaginationEngine {
         density: Float,
         scaledDensity: Float,
         typeface: Typeface,
-    ): Paginated {
-        val display = DisplayText.from(chapterText, settings.indentChars)
+        maxChars: Int? = null,
+    ): ChapterLayout {
+        val full = DisplayText.from(chapterText, settings.indentChars)
+        val partial = maxChars != null && full.text.length > maxChars
+        val display = if (partial) truncateAtParagraph(full, maxChars!!) else full
+
         val contentWidth = (widthPx - 2 * settings.horizontalPaddingDp * density).toInt().coerceAtLeast(80)
         val pageHeight = (heightPx - 2 * settings.verticalPaddingDp * density).coerceAtLeast(80f)
 
@@ -100,38 +107,62 @@ class PaginationEngine {
             )
         }
 
-        val pages = PageBreaker.pack(lines, pageHeight, display.text.length).map { page ->
-            page.copy(
-                startSource = display.sourceOf(page.startChar),
-                endSource = display.sourceOf((page.endChar - 1).coerceAtLeast(page.startChar)),
-            )
-        }
-
-        return Paginated(
+        return ChapterLayout(
             displayText = display,
             layout = layout,
             lines = lines,
-            pages = pages,
             configHash = settings.configHash(),
             contentWidth = contentWidth,
             pageHeight = pageHeight,
             horizontalPaddingPx = settings.horizontalPaddingDp * density,
             verticalPaddingPx = settings.verticalPaddingDp * density,
+            partial = partial,
         )
     }
-}
 
-data class Paginated(
-    val displayText: DisplayText,
-    val layout: StaticLayout,
-    val lines: List<LineMetrics>,
-    val pages: List<PageSpec>,
-    val configHash: Int,
-    val contentWidth: Int,
-    val pageHeight: Float,
-    val horizontalPaddingPx: Float,
-    val verticalPaddingPx: Float,
-) {
-    val pageCount: Int get() = pages.size
-    val layoutHeight: Float get() = layout.height.toFloat()
+    /** 把排版结果切成页；[fromLine] 用于增量补齐。 */
+    fun pack(
+        chapter: ChapterLayout,
+        fromLine: Int = 0,
+        indexOffset: Int = 0,
+    ): List<PageSpec> {
+        val packed = PageBreaker.packFrom(
+            lines = chapter.lines,
+            pageHeight = chapter.pageHeight,
+            textLength = chapter.displayText.text.length,
+            fromLine = fromLine,
+            indexOffset = indexOffset,
+        )
+        return packed.map { page ->
+            page.copy(
+                startSource = chapter.displayText.sourceOf(page.startChar),
+                endSource = chapter.displayText.sourceOf((page.endChar - 1).coerceAtLeast(page.startChar)),
+            )
+        }
+    }
+
+    /** 一次性排完整章并分页（测试与小章节用）。 */
+    fun paginate(
+        chapterText: String,
+        settings: ReaderSettings,
+        widthPx: Int,
+        heightPx: Int,
+        density: Float,
+        scaledDensity: Float,
+        typeface: Typeface,
+    ): Paginated {
+        val chapter = layout(
+            chapterText, settings, widthPx, heightPx, density, scaledDensity, typeface,
+        )
+        return Paginated(chapter, pack(chapter), complete = true)
+    }
+
+    private fun truncateAtParagraph(display: DisplayText, maxChars: Int): DisplayText {
+        val cut = display.text.lastIndexOf('\n', maxChars.coerceAtMost(display.text.length - 1))
+        val end = if (cut <= 0) maxChars.coerceAtMost(display.text.length) else cut
+        return DisplayText(
+            text = display.text.substring(0, end),
+            sourceIndex = display.sourceIndex.copyOf(end),
+        )
+    }
 }

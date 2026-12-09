@@ -168,6 +168,19 @@ class ChapterScannerTest {
     }
 
     @Test
+    fun handlesMoreThanTwentyThousandChapters() {
+        // 回归：早期把「单规则最多记 2 万个命中」当成失败条件，导致 4 万章的真实大文件
+        // 被判成「没有标题」而回退固定字数切分。
+        val paragraph = "　　" + "雨".repeat(100)
+        val source = (1..25_000).joinToString("") { "第${it}章 风起\n\n$paragraph\n\n" }
+        val result = scan(write(source))
+
+        assertEquals("chapter-mixed", result.chosenRuleId)
+        assertEquals(25_000, result.chapters.size)
+        assertEquals("第25000章 风起", result.chapters.last().title)
+    }
+
+    @Test
     fun scansMultiBlockChapterAcrossChunkBoundary() {
         // 单章 5 万字，必然跨越多个 64KB 块
         val big = "第1章 长夜\n\n" + bodyLine.repeat(1200) + "\n"

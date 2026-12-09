@@ -27,7 +27,11 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         const val MAX_GAP_CHARS = 200_000.0
         const val PROLOGUE_TITLE = "前言"
 
-        private const val MAX_STORED_POSITIONS = 20_000
+        /**
+         * 单条规则最多记录多少个命中位置。只存位置不存标题，所以这个上限可以放得很宽：
+         * 100MB / 4.3 万章的真实文件必须能过（早期设成 2 万会把整本书误判为"无标题"）。
+         */
+        private const val MAX_STORED_POSITIONS = 200_000
         private const val BLOCK_SIZE = 64 * 1024
         private const val MAX_LINE_BYTES = BLOCK_SIZE * 8
 
@@ -58,7 +62,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         val chapters = if (chosen == null) {
             buildByFixedSize(open(), encoding, charset)
         } else {
-            buildByPositions(open(), encoding, charset, chosen.positions.toLongArray(), chosen.titles)
+            buildByPositions(open(), encoding, charset, chosen.positions.toLongArray())
         }
 
         return ScanResult(
@@ -80,7 +84,6 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         var gapSum = 0L
         var overflow = false
         val positions = ArrayList<Long>()
-        val titles = ArrayList<String>()
 
         fun averageGap(): Double = if (hits > 1) gapSum.toDouble() / (hits - 1) else 0.0
     }
@@ -109,7 +112,6 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                             acc.lastChar = pos
                             if (acc.positions.size < MAX_STORED_POSITIONS) {
                                 acc.positions.add(pos)
-                                acc.titles.add(line)
                             } else {
                                 acc.overflow = true
                             }
@@ -165,7 +167,6 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         encoding: TextEncoding,
         charset: Charset,
         targets: LongArray,
-        titles: List<String>,
     ): List<ScannedChapter> {
         val out = ArrayList<ScannedChapter>(targets.size + 1)
         var targetIndex = 0
@@ -193,7 +194,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                     out += ScannedChapter(open, startByte, targetByte - startByte, chars)
                 }
 
-                title = titles[targetIndex]
+                title = titleAt(text, localTarget) ?: "第${targetIndex + 1}章"
                 startByte = targetByte
                 chars = 0
                 nonWhitespace = 0
@@ -252,6 +253,13 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
             out += ScannedChapter("第${index}节", startByte, totalBytes - startByte, sinceStart)
         }
         return out
+    }
+
+    /** 目标位置一定落在行首，所以标题从该下标读到行尾即可。 */
+    private fun titleAt(text: String, index: Int): String? {
+        if (index < 0 || index >= text.length) return null
+        val end = text.indexOf('\n', index).let { if (it < 0) text.length else it }
+        return text.substring(index, end).trim().ifEmpty { null }
     }
 
     // ---------------------------------------------------------------- chunking

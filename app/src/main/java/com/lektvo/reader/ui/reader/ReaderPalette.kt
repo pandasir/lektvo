@@ -14,7 +14,7 @@ data class ReaderPalette(
 fun ReaderTheme.palette(): ReaderPalette = when (this) {
     ReaderTheme.PAPER -> ReaderPalette(
         background = Color(0xFFF6EFE1),
-        text = Color(0xFF2B2620),
+        text = Color(ReaderTheme.PAPER.textArgb),
         secondary = Color(0xFF7A6A55),
         surface = Color(0xFFEDE3D0),
         isDark = false,
@@ -22,7 +22,7 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
 
     ReaderTheme.WHITE -> ReaderPalette(
         background = Color(0xFFFFFFFF),
-        text = Color(0xFF1A1A1A),
+        text = Color(ReaderTheme.WHITE.textArgb),
         secondary = Color(0xFF6B6B6B),
         surface = Color(0xFFF2F2F2),
         isDark = false,
@@ -30,7 +30,7 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
 
     ReaderTheme.GREEN -> ReaderPalette(
         background = Color(0xFFCCE8CF),
-        text = Color(0xFF22301F),
+        text = Color(ReaderTheme.GREEN.textArgb),
         secondary = Color(0xFF5B6E56),
         surface = Color(0xFFBFDEC3),
         isDark = false,
@@ -38,7 +38,7 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
 
     ReaderTheme.WARM_GRAY -> ReaderPalette(
         background = Color(0xFFE7E3DC),
-        text = Color(0xFF2A2A28),
+        text = Color(ReaderTheme.WARM_GRAY.textArgb),
         secondary = Color(0xFF6E6A64),
         surface = Color(0xFFDCD7CF),
         isDark = false,
@@ -46,7 +46,7 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
 
     ReaderTheme.BLACK -> ReaderPalette(
         background = Color(0xFF000000),
-        text = Color(0xFFB9BDB6),
+        text = Color(ReaderTheme.BLACK.textArgb),
         secondary = Color(0xFF767B74),
         surface = Color(0xFF121212),
         isDark = true,

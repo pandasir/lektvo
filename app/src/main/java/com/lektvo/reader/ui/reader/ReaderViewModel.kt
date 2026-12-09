@@ -38,15 +38,21 @@ data class ReaderUiState(
     val settingsOpen: Boolean = false,
     val loading: Boolean = true,
     val boundaryHint: String? = null,
+    /** 滚动模式下当前可见区域首字符在原章中的位置（分页模式不使用）。 */
+    val scrollSourceOffset: Int = 0,
 ) {
     val pageCount: Int get() = paginated?.pageCount ?: 0
     val progressPercent: Float
         get() {
             val total = book?.totalChars ?: 0
             if (total <= 0 || paginated == null) return 0f
-            val page = paginated.pages.getOrNull(pageIndex) ?: return 0f
             val before = chapters.take(chapterIndex).sumOf { it.charCount }
-            return ((before + page.startSource).toFloat() / total).coerceIn(0f, 1f)
+            val within = if (settings.flipMode == FlipMode.SCROLL) {
+                scrollSourceOffset
+            } else {
+                paginated.pages.getOrNull(pageIndex)?.startSource ?: 0
+            }
+            return ((before + within).toFloat() / total).coerceIn(0f, 1f)
         }
 
     val canGoPrev: Boolean get() = chapterIndex > 0 || pageIndex > 0
@@ -337,8 +343,20 @@ class ReaderViewModel(
 
     suspend fun persistProgress() {
         val current = _state.value
-        val page = current.paginated?.pages?.getOrNull(current.pageIndex) ?: return
-        container.books.saveProgress(bookId, current.chapterIndex, page.startSource)
+        val paginated = current.paginated ?: return
+        val within = if (current.settings.flipMode == FlipMode.SCROLL) {
+            current.scrollSourceOffset
+        } else {
+            paginated.pages.getOrNull(current.pageIndex)?.startSource ?: return
+        }
+        container.books.saveProgress(bookId, current.chapterIndex, within)
+    }
+
+    /** 滚动模式回报可见区域首字符，用于进度与断点续读。 */
+    fun onScrollTo(sourceOffset: Int) {
+        if (_state.value.scrollSourceOffset == sourceOffset) return
+        _state.update { it.copy(scrollSourceOffset = sourceOffset) }
+        scheduleSave()
     }
 
     fun onStop() {

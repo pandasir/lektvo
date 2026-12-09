@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +62,16 @@ fun ImportScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    // SAF 选文件：进入本页即拉起系统选择器，取消则直接回到书架
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) onCancel() else viewModel.import(uri)
+    }
+    LaunchedEffect(Unit) {
+        if (state.preview == null && state.failure == null) {
+            picker.launch(arrayOf("*/*"))
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
@@ -93,7 +105,19 @@ fun ImportScreen(
                 state.busy && preview == null -> WorkingBlock(state)
                 preview == null && state.failure == null && state.duplicateTitle == null ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                text = "等待选择文件…",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = { picker.launch(arrayOf("*/*")) }) {
+                                Text("重新选择文件")
+                            }
+                        }
                     }
                 preview != null -> PreviewContent(state, viewModel)
             }
@@ -108,7 +132,15 @@ fun ImportScreen(
             onDismissRequest = { viewModel.clearFailure(); onCancel() },
             title = { Text("导入失败") },
             text = { Text(failureText(failure)) },
-            confirmButton = { TextButton(onClick = { viewModel.clearFailure(); onCancel() }) { Text("返回") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.clearFailure()
+                    picker.launch(arrayOf("*/*"))
+                }) { Text("重新选择") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.clearFailure(); onCancel() }) { Text("返回") }
+            },
         )
     }
     state.duplicateTitle?.let { title ->

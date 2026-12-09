@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -56,7 +58,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -136,10 +140,15 @@ fun ReaderScreen(
         }
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+    ) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
+            .safeDrawingPadding()
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val third = size.width / 3f
@@ -171,6 +180,7 @@ fun ReaderScreen(
                     paginated = paginated,
                     palette = palette,
                     onNearEnd = { viewModel.nextPage() },
+                    onScrollTo = viewModel::onScrollTo,
                 )
             } else {
                 PagedReader(
@@ -216,6 +226,7 @@ fun ReaderScreen(
                 }
             }
         }
+    }
     }
 
     if (state.tocOpen) {
@@ -312,13 +323,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     height: Float,
 ) {
     val page = paginated.pages.getOrNull(pageIndex) ?: return
-    drawIntoCanvas { canvas ->
-        val native = canvas.nativeCanvas
-        native.save()
-        native.clipRect(0f, 0f, width, height)
-        native.translate(paginated.horizontalPaddingPx + translateX, paginated.verticalPaddingPx - page.top)
-        paginated.layout.draw(native)
-        native.restore()
+    val left = paginated.horizontalPaddingPx + translateX
+    val right = (width - paginated.horizontalPaddingPx + translateX).coerceAtLeast(left + 1f)
+    val top = paginated.verticalPaddingPx
+    // 裁到「本页最后一行」的下沿，而不是整页高度：否则下一页的首行会从页脚漏出一截墨迹
+    val contentBottom = top + (paginated.lines.getOrNull(page.endLine)?.bottom ?: paginated.pageHeight)
+    val bottom = contentBottom.coerceAtMost(height)
+    // 只画「本页的版面矩形」：既避免页边界处漏出相邻页的半行，也让翻页动画有确定的裁切框。
+    clipRect(left = left, top = top, right = right, bottom = bottom) {
+        translate(left = left, top = top - page.top) {
+            drawIntoCanvas { canvas -> paginated.layout.draw(canvas.nativeCanvas) }
+        }
     }
 }
 
@@ -328,15 +343,28 @@ private fun ScrollReader(
     paginated: Paginated,
     palette: ReaderPalette,
     onNearEnd: () -> Unit,
+    onScrollTo: (Int) -> Unit,
 ) {
     val scrollState = rememberScrollState()
-    var lastChapter by remember { mutableIntStateOf(state.chapterIndex) }
+    val density = LocalDensity.current
+    var restoredFor by remember { mutableIntStateOf(-1) }
 
-    LaunchedEffect(state.chapterIndex) {
-        if (lastChapter != state.chapterIndex) {
-            scrollState.scrollTo(0)
-            lastChapter = state.chapterIndex
+    // 进入某章时把滚动位置还原到保存的字符位置
+    LaunchedEffect(state.chapterIndex, paginated) {
+        if (restoredFor != state.chapterIndex) {
+            val displayIndex = paginated.displayText.displayOf(state.scrollSourceOffset)
+            val line = paginated.layout.getLineForOffset(displayIndex)
+            val topPx = paginated.layout.getLineTop(line).toFloat()
+            scrollState.scrollTo((topPx + paginated.verticalPaddingPx).toInt())
+            restoredFor = state.chapterIndex
         }
+    }
+
+    LaunchedEffect(scrollState.value, paginated) {
+        val offsetPx = (scrollState.value - paginated.verticalPaddingPx).coerceAtLeast(0f)
+        val line = paginated.layout.getLineForVertical(offsetPx.toInt())
+        val charIndex = paginated.layout.getLineStart(line)
+        onScrollTo(paginated.displayText.sourceOf(charIndex))
     }
 
     LaunchedEffect(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) {
@@ -359,7 +387,7 @@ private fun ScrollReader(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(with(LocalDensity.current) { paginated.layoutHeight.toDp() }),
+                .height(with(density) { (paginated.layoutHeight + paginated.verticalPaddingPx * 2).toDp() }),
         ) {
             drawIntoCanvas { canvas -> paginated.layout.draw(canvas.nativeCanvas) }
         }
@@ -452,6 +480,7 @@ private fun TocDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("目录", color = palette.text, modifier = Modifier.weight(1f))
@@ -476,7 +505,7 @@ private fun TocDialog(
                             text = chapter.title,
                             color = when {
                                 current -> MaterialTheme.colorScheme.primary
-                                index < state.chapterIndex -> palette.secondary
+                                index < state.chapterIndex -> palette.text.copy(alpha = 0.45f)
                                 else -> palette.text
                             },
                             style = if (current) {
@@ -535,7 +564,10 @@ private fun ReaderSettingsPanel(state: ReaderUiState, viewModel: ReaderViewModel
             onValueChange = { viewModel.setIndent(it.toInt()) },
         )
         Text("背景", style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
             ReaderTheme.entries.forEach { theme ->
                 FilterChip(
                     selected = settings.theme == theme,
@@ -564,7 +596,10 @@ private fun ReaderSettingsPanel(state: ReaderUiState, viewModel: ReaderViewModel
             )
         }
         Spacer(Modifier.height(8.dp))
-        Text("亮度 ${(settings.brightness * 100).toInt().coerceAtLeast(0)}", style = MaterialTheme.typography.labelSmall)
+        Text(
+            text = if (settings.brightness < 0f) "亮度 跟随系统" else "亮度 ${(settings.brightness * 100).toInt()}",
+            style = MaterialTheme.typography.labelSmall,
+        )
         Slider(
             value = settings.brightness.coerceAtLeast(0.05f),
             valueRange = 0.05f..1f,

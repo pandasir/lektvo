@@ -1,12 +1,16 @@
 package com.lektvo.reader.domain.reader
 
 /** 五套配色（见 specs/reader-pagination「排版参数与配色主题」）。 */
-enum class ReaderTheme(val label: String) {
-    PAPER("羊皮纸"),
-    WHITE("纯白"),
-    GREEN("护眼"),
-    WARM_GRAY("暖灰"),
-    BLACK("纯黑"),
+/**
+ * 配色主题。[textArgb] 是正文颜色，分页排版时直接写进 Paint —— 否则纯黑主题会出现
+ * 「黑底黑字」看不见内容的问题。
+ */
+enum class ReaderTheme(val label: String, val textArgb: Int) {
+    PAPER("羊皮纸", 0xFF2B2620.toInt()),
+    WHITE("纯白", 0xFF1A1A1A.toInt()),
+    GREEN("护眼", 0xFF22301F.toInt()),
+    WARM_GRAY("暖灰", 0xFF2A2A28.toInt()),
+    BLACK("纯黑", 0xFFB9BDB6.toInt()),
 }
 
 enum class FlipMode(val label: String) {
@@ -37,6 +41,8 @@ data class ReaderSettings(
         result = 31 * result + horizontalPaddingDp.hashCode()
         result = 31 * result + verticalPaddingDp.hashCode()
         result = 31 * result + indentChars
+        // 主题决定正文颜色，换主题必须重新排版，否则颜色不会变
+        result = 31 * result + theme.ordinal
         return result
     }
 

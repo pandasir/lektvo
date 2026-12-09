@@ -19,8 +19,18 @@ import android.text.style.LineHeightSpan
 class PaginationEngine {
 
     companion object {
-        /** 段后间距：只在段落的最后一行下沿加，不改变行高本身。 */
-        private class ParagraphSpacingSpan(private val extraPx: Int) : LineHeightSpan {
+        /**
+         * 段后间距：只在段落的最后一行下沿加。
+         *
+         * 关键点是用**基准字体度量做绝对赋值**，而不是在原值上累加：`chooseHeight` 在测量与
+         * 绘制过程中会被反复调用，累加会让后续行的实际位置越来越偏离 `getLineBottom()`，
+         * 表现为页尾最后一行被裁掉半个字。
+         */
+        private class ParagraphSpacingSpan(
+            private val extraPx: Int,
+            private val baseDescent: Int,
+            private val baseBottom: Int,
+        ) : LineHeightSpan {
             override fun chooseHeight(
                 text: CharSequence,
                 start: Int,
@@ -30,10 +40,9 @@ class PaginationEngine {
                 fm: Paint.FontMetricsInt,
             ) {
                 val lastLineOfParagraph = end >= text.length || text[end] == '\n'
-                if (lastLineOfParagraph && extraPx > 0) {
-                    fm.descent += extraPx
-                    fm.bottom += extraPx
-                }
+                if (!lastLineOfParagraph || extraPx <= 0) return
+                fm.descent = baseDescent + extraPx
+                fm.bottom = baseBottom + extraPx
             }
         }
     }
@@ -61,9 +70,10 @@ class PaginationEngine {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.typeface = typeface
             textSize = settings.fontSizeSp * scaledDensity
-            color = android.graphics.Color.BLACK
+            color = settings.theme.textArgb
         }
 
+        val baseMetrics = Paint.FontMetricsInt().also { paint.getFontMetricsInt(it) }
         val spanned = SpannableString(display.text).apply {
             val extra = settings.paragraphSpacingDp * density
             if (extra > 0 && isNotEmpty()) {
@@ -73,7 +83,7 @@ class PaginationEngine {
                     val end = if (newline < 0) length else newline
                     if (end > start) {
                         setSpan(
-                            ParagraphSpacingSpan(extra.toInt()),
+                            ParagraphSpacingSpan(extra.toInt(), baseMetrics.descent, baseMetrics.bottom),
                             start,
                             end,
                             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,

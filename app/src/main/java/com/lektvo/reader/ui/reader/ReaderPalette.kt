@@ -8,6 +8,7 @@ data class ReaderPalette(
     val text: Color,
     val secondary: Color,
     val surface: Color,
+    val accent: Color,
     val isDark: Boolean,
 )
 
@@ -16,7 +17,8 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
         background = Color(0xFFF6EFE1),
         text = Color(ReaderTheme.PAPER.textArgb),
         secondary = Color(0xFF7A6A55),
-        surface = Color(0xFFEDE3D0),
+        surface = Color(0xFFEFE6D5),
+        accent = Color(0xFF9A6B43),
         isDark = false,
     )
 
@@ -24,7 +26,8 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
         background = Color(0xFFFFFFFF),
         text = Color(ReaderTheme.WHITE.textArgb),
         secondary = Color(0xFF6B6B6B),
-        surface = Color(0xFFF2F2F2),
+        surface = Color(0xFFF4F4F2),
+        accent = Color(0xFF3E6656),
         isDark = false,
     )
 
@@ -32,7 +35,8 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
         background = Color(0xFFCCE8CF),
         text = Color(ReaderTheme.GREEN.textArgb),
         secondary = Color(0xFF5B6E56),
-        surface = Color(0xFFBFDEC3),
+        surface = Color(0xFFC1DFC5),
+        accent = Color(0xFF3F7A4B),
         isDark = false,
     )
 
@@ -40,15 +44,17 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
         background = Color(0xFFE7E3DC),
         text = Color(ReaderTheme.WARM_GRAY.textArgb),
         secondary = Color(0xFF6E6A64),
-        surface = Color(0xFFDCD7CF),
+        surface = Color(0xFFDED9D0),
+        accent = Color(0xFF74695A),
         isDark = false,
     )
 
     ReaderTheme.BLACK -> ReaderPalette(
         background = Color(0xFF000000),
         text = Color(ReaderTheme.BLACK.textArgb),
-        secondary = Color(0xFF767B74),
-        surface = Color(0xFF121212),
+        secondary = Color(0xFF8A908A),
+        surface = Color(0xFF161A16),
+        accent = Color(0xFF8FBFA6),
         isDark = true,
     )
 }

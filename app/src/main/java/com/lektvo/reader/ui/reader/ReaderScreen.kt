@@ -6,9 +6,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -26,24 +29,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,12 +61,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -76,6 +84,8 @@ import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.Paginated
 import com.lektvo.reader.domain.reader.ReaderSettings
 import com.lektvo.reader.domain.reader.ReaderTheme
+import com.lektvo.reader.ui.common.CircleIconButton
+import com.lektvo.reader.ui.common.SegmentedPills
 import com.lektvo.reader.ui.common.containerViewModel
 import kotlinx.coroutines.launch
 
@@ -92,7 +102,6 @@ fun ReaderScreen(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
-    // 退出阅读器时落盘进度（onStop / 销毁）
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -105,7 +114,6 @@ fun ReaderScreen(
         }
     }
 
-    // 独立亮度
     DisposableEffect(state.settings.brightness) {
         val window = (view.context as? android.app.Activity)?.window
         val previous = window?.attributes?.screenBrightness
@@ -119,7 +127,6 @@ fun ReaderScreen(
         }
     }
 
-    // 音量键翻页
     DisposableEffect(state.settings.volumeKeyFlip) {
         if (state.settings.volumeKeyFlip) {
             VolumeKeys.onVolumeDown = { scope.launch { viewModel.nextPage() } }
@@ -140,102 +147,112 @@ fun ReaderScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.background),
-    ) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val third = size.width / 3f
-                    when {
-                        offset.x < third -> scope.launch { viewModel.prevPage() }
-                        offset.x > size.width - third -> scope.launch { viewModel.nextPage() }
-                        else -> viewModel.toggleControls()
+    Box(modifier = Modifier.fillMaxSize().background(palette.background)) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val third = size.width / 3f
+                        when {
+                            offset.x < third -> scope.launch { viewModel.prevPage() }
+                            offset.x > size.width - third -> scope.launch { viewModel.nextPage() }
+                            else -> viewModel.toggleControls()
+                        }
+                    }
+                },
+        ) {
+            val widthPx = constraints.maxWidth
+            val heightPx = constraints.maxHeight
+            val fontScale = LocalConfiguration.current.fontScale
+            LaunchedEffect(widthPx, heightPx, fontScale) {
+                viewModel.onViewport(
+                    width = widthPx,
+                    height = heightPx,
+                    density = density.density,
+                    scaledDensity = density.density * fontScale,
+                )
+            }
+
+            val paginated = state.paginated
+            if (paginated != null) {
+                if (state.settings.flipMode == FlipMode.SCROLL) {
+                    ScrollReader(
+                        state = state,
+                        paginated = paginated,
+                        palette = palette,
+                        onNearEnd = { viewModel.nextPage() },
+                        onScrollTo = viewModel::onScrollTo,
+                    )
+                } else {
+                    PagedReader(
+                        state = state,
+                        paginated = paginated,
+                        palette = palette,
+                        onNext = { viewModel.nextPage() },
+                        onPrev = { viewModel.prevPage() },
+                    )
+                }
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("正在排版…", color = palette.text)
+                }
+            }
+
+            if (state.controlsVisible) {
+                ReaderControls(
+                    state = state,
+                    palette = palette,
+                    onBack = onBack,
+                    onToc = viewModel::openToc,
+                    onSettings = viewModel::openSettings,
+                    onCycleTheme = {
+                        val next = ReaderTheme.entries[(state.settings.theme.ordinal + 1) % ReaderTheme.entries.size]
+                        viewModel.setTheme(next)
+                    },
+                    onScrub = { fraction ->
+                        val target = (fraction * state.chapters.size).toInt()
+                            .coerceIn(0, (state.chapters.size - 1).coerceAtLeast(0))
+                        viewModel.jumpToChapter(target)
+                    },
+                    onHide = viewModel::hideControls,
+                )
+            }
+
+            state.boundaryHint?.let { hint ->
+                LaunchedEffect(hint) {
+                    kotlinx.coroutines.delay(1200)
+                    viewModel.clearBoundaryHint()
+                }
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(bottom = 140.dp),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Surface(color = palette.surface, shape = RoundedCornerShape(50)) {
+                        Text(
+                            hint,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            color = palette.text,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
-            },
-    ) {
-        val widthPx = constraints.maxWidth
-        val heightPx = constraints.maxHeight
-        val fontScale = LocalConfiguration.current.fontScale
-        LaunchedEffect(widthPx, heightPx, fontScale) {
-            viewModel.onViewport(
-                width = widthPx,
-                height = heightPx,
-                density = density.density,
-                scaledDensity = density.density * fontScale,
-            )
-        }
-
-        val paginated = state.paginated
-        if (paginated != null) {
-            if (state.settings.flipMode == FlipMode.SCROLL) {
-                ScrollReader(
-                    state = state,
-                    paginated = paginated,
-                    palette = palette,
-                    onNearEnd = { viewModel.nextPage() },
-                    onScrollTo = viewModel::onScrollTo,
-                )
-            } else {
-                PagedReader(
-                    state = state,
-                    paginated = paginated,
-                    palette = palette,
-                    onNext = { viewModel.nextPage() },
-                    onPrev = { viewModel.prevPage() },
-                )
-            }
-        } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("正在排版…", color = palette.text)
             }
         }
-
-        if (state.controlsVisible) {
-            ReaderControls(
-                state = state,
-                palette = palette,
-                onBack = onBack,
-                onToc = viewModel::openToc,
-                onSettings = viewModel::openSettings,
-                onScrub = { fraction ->
-                    val target = (fraction * state.chapters.size).toInt()
-                        .coerceIn(0, (state.chapters.size - 1).coerceAtLeast(0))
-                    viewModel.jumpToChapter(target)
-                },
-            )
-        }
-
-        state.boundaryHint?.let { hint ->
-            LaunchedEffect(hint) {
-                kotlinx.coroutines.delay(1200)
-                viewModel.clearBoundaryHint()
-            }
-            Box(
-                modifier = Modifier.fillMaxSize().padding(bottom = 120.dp),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                Surface(color = palette.surface, shape = MaterialTheme.shapes.small) {
-                    Text(hint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.text)
-                }
-            }
-        }
-    }
     }
 
     if (state.tocOpen) {
-        TocDialog(state = state, palette = palette, onPick = viewModel::jumpToChapter, onDismiss = viewModel::closeToc)
+        TocSheet(state = state, palette = palette, onPick = viewModel::jumpToChapter, onDismiss = viewModel::closeToc)
     }
 
     if (state.settingsOpen) {
-        ModalBottomSheet(onDismissRequest = viewModel::closeSettings) {
-            ReaderSettingsPanel(state = state, viewModel = viewModel)
+        ModalBottomSheet(
+            onDismissRequest = viewModel::closeSettings,
+            containerColor = palette.surface,
+            contentColor = palette.text,
+        ) {
+            ReaderSettingsPanel(state = state, palette = palette, viewModel = viewModel)
         }
     }
 }
@@ -249,7 +266,6 @@ private fun PagedReader(
     onPrev: () -> Boolean,
 ) {
     val scope = rememberCoroutineScope()
-    val width = paginated.contentWidth + paginated.horizontalPaddingPx * 2
     val animatable = remember { Animatable(0f) }
     var outgoing by remember { mutableStateOf<Pair<Paginated, Int>?>(null) }
     var direction by remember { mutableIntStateOf(0) }
@@ -304,7 +320,6 @@ private fun PagedReader(
             val (outPaginated, outPage) = outgoing!!
             val slide = if (progress >= 0f) -progress * size.width else size.width * (1f + progress)
             drawPage(outPaginated, outPage, -progress * size.width * direction, palette, size.width, size.height)
-            // 覆盖模式下给滑出的那一页描一条细阴影，避免边界生硬
             drawRect(
                 color = Color.Black.copy(alpha = 0.06f),
                 topLeft = Offset(if (direction > 0) slide else slide + size.width, 0f),
@@ -326,10 +341,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     val left = paginated.horizontalPaddingPx + translateX
     val right = (width - paginated.horizontalPaddingPx + translateX).coerceAtLeast(left + 1f)
     val top = paginated.verticalPaddingPx
-    // 裁到「本页最后一行」的下沿，而不是整页高度：否则下一页的首行会从页脚漏出一截墨迹
     val contentBottom = top + (paginated.lines.getOrNull(page.endLine)?.bottom ?: paginated.pageHeight)
     val bottom = contentBottom.coerceAtMost(height)
-    // 只画「本页的版面矩形」：既避免页边界处漏出相邻页的半行，也让翻页动画有确定的裁切框。
     clipRect(left = left, top = top, right = right, bottom = bottom) {
         translate(left = left, top = top - page.top) {
             drawIntoCanvas { canvas -> paginated.layout.draw(canvas.nativeCanvas) }
@@ -349,7 +362,6 @@ private fun ScrollReader(
     val density = LocalDensity.current
     var restoredFor by remember { mutableIntStateOf(-1) }
 
-    // 进入某章时把滚动位置还原到保存的字符位置
     LaunchedEffect(state.chapterIndex, paginated) {
         if (restoredFor != state.chapterIndex) {
             val displayIndex = paginated.displayText.displayOf(state.scrollSourceOffset)
@@ -401,31 +413,73 @@ private fun ReaderControls(
     onBack: () -> Unit,
     onToc: () -> Unit,
     onSettings: () -> Unit,
+    onCycleTheme: () -> Unit,
     onScrub: (Float) -> Unit,
+    onHide: () -> Unit,
 ) {
-    var scrubbing by remember { mutableFloatStateOf(state.progressPercent) }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.background.copy(alpha = 0.94f)),
-        verticalArrangement = Arrangement.SpaceBetween,
+    val scrim = Color.Black.copy(alpha = if (palette.isDark) 0.5f else 0.32f)
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrim)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onHide,
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            ReaderTopBar(state = state, palette = palette, onBack = onBack, onToc = onToc)
+            ReaderBottomBar(
+                state = state,
+                palette = palette,
+                onToc = onToc,
+                onSettings = onSettings,
+                onCycleTheme = onCycleTheme,
+                onScrub = onScrub,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReaderTopBar(
+    state: ReaderUiState,
+    palette: ReaderPalette,
+    onBack: () -> Unit,
+    onToc: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = palette.surface,
+        shadowElevation = 10.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = palette.text)
-            }
+            CircleIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "返回",
+                onClick = onBack,
+                container = palette.background,
+                tint = palette.text,
+            )
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = state.book?.title ?: "",
                     color = palette.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
                     text = state.chapterTitle,
@@ -435,38 +489,119 @@ private fun ReaderControls(
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
-            IconButton(onClick = onToc) {
-                Icon(Icons.AutoMirrored.Filled.List, contentDescription = "目录", tint = palette.text)
-            }
-        }
-
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-            Text(
-                text = if (state.settings.flipMode == FlipMode.SCROLL) {
-                    "第 ${state.chapterIndex + 1}/${state.chapters.size} 章 · ${(state.progressPercent * 100).toInt()}%"
-                } else {
-                    "第 ${state.chapterIndex + 1}/${state.chapters.size} 章 · ${state.pageIndex + 1}/${state.pageCount} 页 · ${(state.progressPercent * 100).toInt()}%"
-                },
-                color = palette.secondary,
-                style = MaterialTheme.typography.labelSmall,
+            CircleIconButton(
+                icon = Icons.AutoMirrored.Filled.List,
+                contentDescription = "目录",
+                onClick = onToc,
+                container = palette.background,
+                tint = palette.text,
             )
+        }
+    }
+}
+
+@Composable
+private fun ReaderBottomBar(
+    state: ReaderUiState,
+    palette: ReaderPalette,
+    onToc: () -> Unit,
+    onSettings: () -> Unit,
+    onCycleTheme: () -> Unit,
+    onScrub: (Float) -> Unit,
+) {
+    var scrubbing by remember { mutableFloatStateOf(state.progressPercent) }
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = palette.surface,
+        shadowElevation = 10.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (state.settings.flipMode == FlipMode.SCROLL) {
+                        "第 ${state.chapterIndex + 1}/${state.chapters.size} 章"
+                    } else {
+                        "第 ${state.chapterIndex + 1}/${state.chapters.size} 章 · ${state.pageIndex + 1}/${state.pageCount} 页"
+                    },
+                    color = palette.secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${(scrubbing * 100).toInt()}%",
+                    color = palette.accent,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Slider(
                 value = scrubbing,
                 onValueChange = { scrubbing = it },
                 onValueChangeFinished = { onScrub(scrubbing) },
+                colors = SliderDefaults.colors(
+                    thumbColor = palette.accent,
+                    activeTrackColor = palette.accent,
+                    inactiveTrackColor = palette.text.copy(alpha = 0.16f),
+                ),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconButton(onClick = onSettings) {
-                    Icon(Icons.Filled.Settings, contentDescription = "设置", tint = palette.text)
-                }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ReaderActionButton(
+                    icon = Icons.AutoMirrored.Filled.List,
+                    label = "目录",
+                    palette = palette,
+                    onClick = onToc,
+                    modifier = Modifier.weight(1f),
+                )
+                ReaderActionButton(
+                    icon = Icons.Filled.Settings,
+                    label = "排版",
+                    palette = palette,
+                    onClick = onSettings,
+                    modifier = Modifier.weight(1f),
+                )
+                ReaderActionButton(
+                    icon = Icons.Filled.Palette,
+                    label = "主题",
+                    palette = palette,
+                    onClick = onCycleTheme,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TocDialog(
+private fun ReaderActionButton(
+    icon: ImageVector,
+    label: String,
+    palette: ReaderPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = palette.background,
+        contentColor = palette.text,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(icon, contentDescription = label, tint = palette.accent, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.text)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TocSheet(
     state: ReaderUiState,
     palette: ReaderPalette,
     onPick: (Int) -> Unit,
@@ -478,133 +613,228 @@ private fun TocDialog(
             listState.scrollToItem(state.chapterIndex.coerceIn(0, state.chapters.lastIndex))
         }
     }
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("目录", color = palette.text, modifier = Modifier.weight(1f))
-                Text(
-                    text = "${(state.progressPercent * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.secondary,
-                )
+        contentColor = palette.text,
+    ) {
+        Column(modifier = Modifier.fillMaxHeight(0.85f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("目录", color = palette.text, style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "共 ${state.chapters.size} 章 · 已读 ${(state.progressPercent * 100).toInt()}%",
+                        color = palette.secondary,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
-        },
-        text = {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxHeight(0.8f)) {
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                 itemsIndexed(state.chapters) { index, chapter ->
                     val current = index == state.chapterIndex
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onPick(index) }
-                            .padding(vertical = 10.dp),
+                            .padding(horizontal = 22.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text(
+                            text = "${index + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (current) palette.accent else palette.secondary,
+                            modifier = Modifier.width(32.dp),
+                        )
                         Text(
                             text = chapter.title,
                             color = when {
-                                current -> MaterialTheme.colorScheme.primary
+                                current -> palette.accent
                                 index < state.chapterIndex -> palette.text.copy(alpha = 0.45f)
                                 else -> palette.text
                             },
-                            style = if (current) {
-                                MaterialTheme.typography.bodyMedium
-                            } else {
-                                MaterialTheme.typography.bodyMedium
-                            },
+                            style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         if (current) {
-                            Text("在读", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = palette.accent.copy(alpha = 0.16f),
+                            ) {
+                                Text(
+                                    "在读",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                     }
                 }
+                item { Spacer(Modifier.navigationBarsPadding().height(12.dp)) }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
+        }
+    }
 }
 
 @Composable
-private fun ReaderSettingsPanel(state: ReaderUiState, viewModel: ReaderViewModel) {
+private fun ReaderSettingsPanel(state: ReaderUiState, palette: ReaderPalette, viewModel: ReaderViewModel) {
     val settings = state.settings
-    Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-        Text("字号 ${settings.fontSizeSp.toInt()}", style = MaterialTheme.typography.labelSmall)
-        Slider(
-            value = settings.fontSizeSp,
-            valueRange = ReaderSettings.MIN_FONT_SIZE..ReaderSettings.MAX_FONT_SIZE,
-            onValueChange = viewModel::setFontSize,
-        )
-        Text("行距 ${"%.2f".format(settings.lineSpacingMultiplier)}", style = MaterialTheme.typography.labelSmall)
-        Slider(
-            value = settings.lineSpacingMultiplier,
-            valueRange = 1.0f..2.4f,
-            onValueChange = viewModel::setLineSpacing,
-        )
-        Text("段距 ${settings.paragraphSpacingDp.toInt()}", style = MaterialTheme.typography.labelSmall)
-        Slider(
-            value = settings.paragraphSpacingDp,
-            valueRange = 0f..24f,
-            onValueChange = viewModel::setParagraphSpacing,
-        )
-        Text("页边距 ${settings.horizontalPaddingDp.toInt()}", style = MaterialTheme.typography.labelSmall)
-        Slider(
-            value = settings.horizontalPaddingDp,
-            valueRange = 8f..48f,
-            onValueChange = viewModel::setHorizontalPadding,
-        )
-        Text("首行缩进 ${settings.indentChars} 字", style = MaterialTheme.typography.labelSmall)
-        Slider(
-            value = settings.indentChars.toFloat(),
-            valueRange = 0f..2f,
-            steps = 1,
-            onValueChange = { viewModel.setIndent(it.toInt()) },
-        )
-        Text("背景", style = MaterialTheme.typography.labelSmall)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            ReaderTheme.entries.forEach { theme ->
-                FilterChip(
-                    selected = settings.theme == theme,
-                    onClick = { viewModel.setTheme(theme) },
-                    label = { Text(theme.label) },
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("翻页方式", style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FlipMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.flipMode == mode,
-                    onClick = { viewModel.setFlipMode(mode) },
-                    label = { Text(mode.label) },
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 28.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(
-                selected = settings.volumeKeyFlip,
-                onClick = viewModel::toggleVolumeKeyFlip,
-                label = { Text("音量键翻页") },
+            Text("主题与设置", color = palette.text, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            CircleIconButton(
+                icon = Icons.Filled.Close,
+                contentDescription = "关闭",
+                onClick = viewModel::closeSettings,
+                container = palette.background,
+                tint = palette.text,
             )
         }
+        Spacer(Modifier.height(6.dp))
+
+        SettingSlider("字号", "${settings.fontSizeSp.toInt()}sp", settings.fontSizeSp, ReaderSettings.MIN_FONT_SIZE..ReaderSettings.MAX_FONT_SIZE, palette, viewModel::setFontSize)
+        SettingSlider("行距", "%.2f".format(settings.lineSpacingMultiplier), settings.lineSpacingMultiplier, 1.0f..2.4f, palette, viewModel::setLineSpacing)
+        SettingSlider("段距", "${settings.paragraphSpacingDp.toInt()}dp", settings.paragraphSpacingDp, 0f..24f, palette, viewModel::setParagraphSpacing)
+        SettingSlider("页边距", "${settings.horizontalPaddingDp.toInt()}dp", settings.horizontalPaddingDp, 8f..48f, palette, viewModel::setHorizontalPadding)
+
+        Spacer(Modifier.height(14.dp))
+        SectionText("首行缩进", palette)
         Spacer(Modifier.height(8.dp))
-        Text(
-            text = if (settings.brightness < 0f) "亮度 跟随系统" else "亮度 ${(settings.brightness * 100).toInt()}",
-            style = MaterialTheme.typography.labelSmall,
+        SegmentedPills(
+            options = listOf(0, 1, 2),
+            selected = settings.indentChars,
+            onSelect = viewModel::setIndent,
+            label = { "$it 字" },
+            container = palette.background,
+            selectedContainer = palette.accent,
+            contentColor = palette.text,
+            selectedContentColor = if (palette.isDark) Color(0xFF10231A) else Color.White,
         )
-        Slider(
+
+        Spacer(Modifier.height(18.dp))
+        SectionText("阅读背景", palette)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ReaderTheme.entries.forEach { theme ->
+                ThemeSwatch(theme = theme, selected = settings.theme == theme, palette = palette, onClick = { viewModel.setTheme(theme) })
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        SectionText("翻页方式", palette)
+        Spacer(Modifier.height(8.dp))
+        SegmentedPills(
+            options = FlipMode.entries,
+            selected = settings.flipMode,
+            onSelect = viewModel::setFlipMode,
+            label = { it.label },
+            container = palette.background,
+            selectedContainer = palette.accent,
+            contentColor = palette.text,
+            selectedContentColor = if (palette.isDark) Color(0xFF10231A) else Color.White,
+        )
+
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("音量键翻页", color = palette.text, style = MaterialTheme.typography.bodyMedium)
+                Text("用音量键上下翻页", color = palette.secondary, style = MaterialTheme.typography.labelSmall)
+            }
+            Switch(
+                checked = settings.volumeKeyFlip,
+                onCheckedChange = { viewModel.toggleVolumeKeyFlip() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = palette.background,
+                    checkedTrackColor = palette.accent,
+                ),
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        SettingSlider(
+            label = "亮度",
+            valueText = if (settings.brightness < 0f) "跟随系统" else "${(settings.brightness * 100).toInt()}%",
             value = settings.brightness.coerceAtLeast(0.05f),
-            valueRange = 0.05f..1f,
-            onValueChange = viewModel::setBrightness,
+            range = 0.05f..1f,
+            palette = palette,
+            onChange = viewModel::setBrightness,
         )
-        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun SettingSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    palette: ReaderPalette,
+    onChange: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = palette.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(valueText, color = palette.secondary, style = MaterialTheme.typography.labelMedium)
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.text.copy(alpha = 0.16f),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun SectionText(text: String, palette: ReaderPalette) {
+    Text(text, color = palette.text, style = MaterialTheme.typography.titleMedium)
+}
+
+@Composable
+private fun ThemeSwatch(theme: ReaderTheme, selected: Boolean, palette: ReaderPalette, onClick: () -> Unit) {
+    val swatch = theme.palette()
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(52.dp)) {
+        Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(2.dp, palette.accent, CircleShape),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(swatch.background)
+                    .border(1.dp, palette.text.copy(alpha = 0.18f), CircleShape)
+                    .clickable(onClick = onClick),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            theme.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) palette.accent else palette.secondary,
+        )
     }
 }

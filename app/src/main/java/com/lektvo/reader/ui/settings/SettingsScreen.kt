@@ -90,7 +90,7 @@ fun SettingsScreen(
                 InfoRow("版本", state.versionName.ifBlank { "—" })
                 Spacer(Modifier.height(Spacing.sm))
                 Text(
-                    text = "Lektvo 是纯本地的 TXT 小说阅读器：不联网、不申请多余权限，导入的副本保存在应用私有目录，卸载即删除。",
+                    text = "默认纯本地：不联网、不申请多余权限，导入的副本保存在应用私有目录，卸载即删除。\n只有你导入书源并启用后，应用才会访问对应站点。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

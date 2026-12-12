@@ -11,6 +11,11 @@ data class ReadingProgress(
     val charOffset: Int,
     val absoluteChars: Int,
     val updatedAt: Long,
+    /**
+     * 网络书的章节地址：目录刷新后序号会变，靠它把位置映射回原章（见 design.md D10）。
+     * 本地书为 null。
+     */
+    val chapterUrl: String? = null,
 ) {
     fun percent(totalChars: Int): Float =
         if (totalChars <= 0) 0f else (absoluteChars.toFloat() / totalChars).coerceIn(0f, 1f)

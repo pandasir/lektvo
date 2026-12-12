@@ -24,4 +24,6 @@ data class ChapterEntity(
     val byteStart: Long,
     val byteLength: Long,
     val charCount: Int,
+    /** 网络章的源站地址；本地 TXT 为 null。 */
+    val remoteUrl: String? = null,
 )

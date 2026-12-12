@@ -46,6 +46,8 @@ data class ShelfCard(
     val createdAt: Long = 0L,
     val lastOpenedAt: Long? = null,
     val sourceFileName: String = "",
+    val isRemote: Boolean = false,
+    val cacheState: com.lektvo.reader.domain.model.BookCacheState = com.lektvo.reader.domain.model.BookCacheState.LOCAL,
 ) {
     fun toInfo(): BookInfo = BookInfo(
         id = id,
@@ -92,7 +94,12 @@ data class BookshelfUiState(
 /** 筛选/排序/卡片投影：纯函数，便于单测（任务 5.3）。 */
 object ShelfProjection {
 
-    fun project(items: List<ShelfItem>, filter: ShelfFilter, sort: ShelfSort): List<ShelfCard> {
+    fun project(
+        items: List<ShelfItem>,
+        filter: ShelfFilter,
+        sort: ShelfSort,
+        availableSources: Set<String> = emptySet(),
+    ): List<ShelfCard> {
         val filtered = items.filter { item ->
             when (filter) {
                 ShelfFilter.ALL -> true
@@ -109,7 +116,7 @@ object ShelfProjection {
             ShelfSort.TITLE -> filtered.sortedBy { it.book.title }
             ShelfSort.IMPORTED -> filtered.sortedByDescending { it.book.createdAt }
         }
-        return sorted.map { it.toCard() }
+        return sorted.map { it.toCard(availableSources) }
     }
 
     /** 各状态的数量，用于筛选胶囊上的角标。 */
@@ -121,15 +128,15 @@ object ShelfProjection {
     )
 
     /** 「继续阅读」卡片：最近打开过、还没读完的那一本。 */
-    fun continueCard(items: List<ShelfItem>): ShelfCard? = items
+    fun continueCard(items: List<ShelfItem>, availableSources: Set<String> = emptySet()): ShelfCard? = items
         .filter { it.started && !it.finished }
         .maxWithOrNull(
             compareBy<ShelfItem> { it.book.lastOpenedAt ?: Long.MIN_VALUE }
                 .thenBy { it.progress?.updatedAt ?: 0L },
         )
-        ?.toCard()
+        ?.toCard(availableSources)
 
-    private fun ShelfItem.toCard(): ShelfCard {
+    private fun ShelfItem.toCard(availableSources: Set<String> = emptySet()): ShelfCard {
         val label = when {
             !started -> "未读"
             finished -> "已读完"
@@ -149,7 +156,23 @@ object ShelfProjection {
             createdAt = book.createdAt,
             lastOpenedAt = book.lastOpenedAt,
             sourceFileName = book.sourceFileName,
+            isRemote = book.isRemote,
+            cacheState = cacheStateOf(book, availableSources),
         )
+    }
+
+    /** 五种状态：本地 / 需联网 / 部分缓存 / 可离线 / 源已失效（任务 6.4）。 */
+    fun cacheStateOf(
+        book: com.lektvo.reader.domain.model.Book,
+        availableSources: Set<String>,
+    ): com.lektvo.reader.domain.model.BookCacheState {
+        if (!book.isRemote) return com.lektvo.reader.domain.model.BookCacheState.LOCAL
+        if (book.sourceId !in availableSources) return com.lektvo.reader.domain.model.BookCacheState.SOURCE_MISSING
+        return when {
+            book.cachedChapters <= 0 -> com.lektvo.reader.domain.model.BookCacheState.NO_CACHE
+            book.cachedChapters >= book.chapterCount -> com.lektvo.reader.domain.model.BookCacheState.FULL
+            else -> com.lektvo.reader.domain.model.BookCacheState.PARTIAL
+        }
     }
 }
 
@@ -179,6 +202,8 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     private val eventsChannel = Channel<ShelfEvent>(Channel.BUFFERED)
     val events: Flow<ShelfEvent> = eventsChannel.receiveAsFlow()
 
+    private val enabledSources = MutableStateFlow<Set<String>>(emptySet())
+
     private val shelf = query.flatMapLatest { q ->
         if (q.isBlank()) repository.observeShelf() else repository.search(q)
     }
@@ -187,15 +212,26 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
 
     private val params = combine(query, filter, sort) { q, f, s -> Params(q, f, s) }
 
+    private data class Core(
+        val items: List<ShelfItem>,
+        val params: Params,
+        val sources: Set<String>,
+    )
+
+    private val core = combine(shelf, params, enabledSources) { items, current, sources ->
+        Core(items, current, sources)
+    }
+
     val state: StateFlow<BookshelfUiState> = combine(
-        shelf,
-        params,
+        core,
         container.settings.shelfViewMode,
         searchActive,
         selection,
-    ) { items, current, viewMode, searching, selectionState ->
+    ) { loaded, viewMode, searching, selectionState ->
+        val items = loaded.items
+        val current = loaded.params
         BookshelfUiState(
-            items = applyFilterAndSort(items, current.filter, current.sort),
+            items = applyFilterAndSort(items, current.filter, current.sort, loaded.sources),
             viewMode = viewMode,
             filter = current.filter,
             sort = current.sort,
@@ -204,7 +240,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
             loading = false,
             counts = ShelfProjection.counts(items),
             totalBooks = items.size,
-            continueCard = ShelfProjection.continueCard(items),
+            continueCard = ShelfProjection.continueCard(items, loaded.sources),
             selected = selectionState.ids.filter { id -> items.any { it.book.id == id } }.toSet(),
             selectionMode = selectionState.active,
         )
@@ -218,7 +254,15 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         items: List<ShelfItem>,
         filter: ShelfFilter,
         sort: ShelfSort,
-    ): List<ShelfCard> = ShelfProjection.project(items, filter, sort)
+        availableSources: Set<String> = emptySet(),
+    ): List<ShelfCard> = ShelfProjection.project(items, filter, sort, availableSources)
+
+    init {
+        viewModelScope.launch {
+            container.sources.observeEnabled(com.lektvo.reader.domain.source.SourceKind.BOOK)
+                .collect { list -> enabledSources.value = list.map { it.url }.toSet() }
+        }
+    }
 
     fun setViewMode(mode: ShelfViewMode) {
         viewModelScope.launch { container.settings.setShelfViewMode(mode) }

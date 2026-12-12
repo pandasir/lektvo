@@ -1,17 +1,28 @@
 package com.lektvo.reader.data.db
 
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [BookEntity::class, ChapterEntity::class, ProgressEntity::class],
-    version = 1,
+    entities = [
+        BookEntity::class,
+        ChapterEntity::class,
+        ProgressEntity::class,
+        SourceEntity::class,
+        ArticleEntity::class,
+    ],
+    version = 2,
     exportSchema = true,
+    // v1 -> v2 全部是加列与加表（见 design.md D9），自动迁移即可覆盖
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
 abstract class LektvoDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
     abstract fun chapterDao(): ChapterDao
     abstract fun progressDao(): ProgressDao
+    abstract fun sourceDao(): SourceDao
+    abstract fun articleDao(): ArticleDao
 
     companion object {
         const val NAME = "lektvo.db"

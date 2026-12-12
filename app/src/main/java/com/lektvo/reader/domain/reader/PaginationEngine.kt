@@ -1,5 +1,7 @@
 package com.lektvo.reader.domain.reader
 
+import android.annotation.SuppressLint
+
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
@@ -77,6 +79,9 @@ class PaginationEngine {
     /**
      * 只做排版，不分页。[maxChars] 非空时只排前缀（在段落边界截断），用于超长章节先出首页。
      */
+    // Lint 的 WrongConstant 按 LineBreaker.* 校验，但 StaticLayout.Builder 接受 Layout.* 常量
+    //（两者数值相同）。这是 lint 注解的误报，显式抑制。
+    @SuppressLint("WrongConstant")
     fun layout(
         chapterText: String,
         settings: ReaderSettings,

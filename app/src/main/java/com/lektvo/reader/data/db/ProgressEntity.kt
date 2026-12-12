@@ -21,4 +21,6 @@ data class ProgressEntity(
     val charOffset: Int,
     val absoluteChars: Int,
     val updatedAt: Long,
+    /** 网络书的章节地址，用于目录刷新后重映射（见 design.md D10）。 */
+    val chapterUrl: String? = null,
 )

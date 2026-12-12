@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,7 @@ fun BookDetailSheet(
     onReadFromStart: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onManageCache: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val maxContentHeight = (LocalConfiguration.current.screenHeightDp * 0.74f).dp
@@ -188,6 +190,15 @@ fun BookDetailSheet(
                             label = "编辑信息",
                             colors = colors,
                             onClick = onEdit,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (onManageCache != null) {
+                        DetailTextAction(
+                            icon = Icons.Filled.Storage,
+                            label = "缓存管理",
+                            colors = colors,
+                            onClick = onManageCache,
                             modifier = Modifier.weight(1f),
                         )
                     }

@@ -1,5 +1,6 @@
 package com.lektvo.reader
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -22,6 +23,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         val container = (application as LektvoApp).container
+        handleIntent(intent)
         setContent {
             val appearance by container.settings.appearanceMode
                 .collectAsStateWithLifecycle(initialValue = AppearanceMode.SYSTEM)
@@ -36,6 +38,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val data = intent?.data?.toString() ?: return
+        (application as LektvoApp).container.offerLegadoLink(data)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

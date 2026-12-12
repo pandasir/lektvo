@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterAltOff
@@ -98,6 +99,9 @@ fun BookshelfScreen(
     onOpenBook: (String) -> Unit,
     onImport: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSources: () -> Unit = {},
+    onManageCache: (String) -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     viewModel: BookshelfViewModel = containerViewModel { BookshelfViewModel(it) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -160,6 +164,8 @@ fun BookshelfScreen(
                     },
                     onSelectMode = { viewModel.beginSelection() },
                     onSettings = viewModel::requestSettings,
+                    onOpenSources = onOpenSources,
+                    onOpenSearch = onOpenSearch,
                 )
             }
 
@@ -184,6 +190,11 @@ fun BookshelfScreen(
             onReadFromStart = { viewModel.closeDetail(); viewModel.openFromStart(card.id) },
             onEdit = { viewModel.startEdit(card) },
             onDelete = { viewModel.startDelete(card) },
+            onManageCache = if (card.isRemote) {
+                { viewModel.closeDetail(); onManageCache(card.id) }
+            } else {
+                null
+            },
         )
     }
 
@@ -221,6 +232,8 @@ private fun ShelfHeader(
     onToggleView: () -> Unit,
     onSelectMode: () -> Unit,
     onSettings: () -> Unit,
+    onOpenSources: () -> Unit,
+    onOpenSearch: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -263,6 +276,22 @@ private fun ShelfHeader(
                     onClick = {
                         menuOpen = false
                         onSelectMode()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("搜书") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onOpenSearch()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("书源") },
+                    leadingIcon = { Icon(Icons.Filled.Cloud, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onOpenSources()
                     },
                 )
                 DropdownMenuItem(
@@ -444,7 +473,7 @@ private fun ShelfContent(
         state.isEmptyShelf && !state.searchActive -> EmptyState(
             icon = Icons.Filled.AutoStories,
             title = "书架还是空的",
-            description = "导入本地的 TXT 文件开始阅读。\n原文件不会被修改，副本保存在应用内。",
+            description = "导入本地的 TXT 文件开始阅读。\n原文件不会被修改，副本保存在应用内。联网书源需要在「书源」里单独导入。",
             actionLabel = "导入第一本书",
             onAction = onImport,
             modifier = Modifier.fillMaxSize(),
@@ -554,6 +583,20 @@ private fun BookGridCard(
                             .background(Color.White.copy(alpha = 0.92f)),
                     )
                 }
+                if (card.isRemote) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.xs),
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.48f),
+                        contentColor = Color.White,
+                    ) {
+                        Text(
+                            text = "源",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 if (card.finished || card.percent >= 0.005f) {
                     Surface(
                         modifier = Modifier.align(Alignment.BottomEnd).padding(end = Spacing.sm, bottom = 10.dp),
@@ -579,8 +622,12 @@ private fun BookGridCard(
             modifier = Modifier.padding(horizontal = Spacing.xxs),
         )
         Text(
-            text = listOfNotNull(card.author?.takeIf { it.isNotBlank() }, card.chapterLabel)
-                .joinToString(" · "),
+            text = listOfNotNull(
+                card.author?.takeIf { it.isNotBlank() },
+                card.chapterLabel,
+                if (card.isRemote) "网络书" else null,
+                card.cacheState.label.takeIf { it.isNotBlank() },
+            ).joinToString(" · "),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -702,11 +749,17 @@ private fun BookListCard(
                     Spacer(Modifier.height(Spacing.xs))
                 }
                 Text(
-                    text = if (card.started) {
-                        "${card.chapterLabel} · ${(card.percent * 100).toInt()}%"
-                    } else {
-                        card.chapterLabel
-                    },
+                    text = buildList {
+                        add(
+                            if (card.started) {
+                                "${card.chapterLabel} · ${(card.percent * 100).toInt()}%"
+                            } else {
+                                card.chapterLabel
+                            },
+                        )
+                        if (card.isRemote) add("网络书")
+                        card.cacheState.label.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

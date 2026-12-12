@@ -1,0 +1,105 @@
+package com.lektvo.reader.ui.rss
+
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lektvo.reader.ui.common.containerViewModel
+import com.lektvo.reader.ui.common.theme.Spacing
+
+/**
+ * 文章阅读（任务 8.4）。
+ *
+ * 有正文规则就抽正文（与阅读器共用滚动排版），没有就内置网页打开——
+ * 目前社区里的订阅源绝大多数属于后者。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RssArticleScreen(
+    sourceUrl: String,
+    articleUrl: String,
+    title: String,
+    onBack: () -> Unit,
+    viewModel: RssArticleViewModel = containerViewModel {
+        RssArticleViewModel(it, sourceUrl, articleUrl, title)
+    },
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = {
+                    Text(
+                        text = state.title.ifBlank { "文章" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        val content = state.content
+        when {
+            state.openInWebView -> AndroidView(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                factory = { context ->
+                    WebView(context).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        settings.javaScriptEnabled = false
+                        webViewClient = WebViewClient()
+                        loadUrl(state.url)
+                    }
+                },
+            )
+
+            content != null -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Spacing.xl, vertical = Spacing.lg),
+            ) {
+                Text(text = content, style = MaterialTheme.typography.bodyLarge)
+            }
+
+            else -> Text(
+                text = "正在加载…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(padding).padding(Spacing.xl),
+            )
+        }
+    }
+}

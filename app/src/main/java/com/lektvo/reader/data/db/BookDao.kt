@@ -30,6 +30,21 @@ interface BookDao {
     @Query("DELETE FROM book WHERE id = :id")
     suspend fun delete(id: String)
 
+    @Query("UPDATE book SET cachedChapters = :count WHERE id = :id")
+    suspend fun updateCachedChapters(id: String, count: Int)
+
+    @Query("UPDATE book SET cachedChapters = cachedChapters + 1 WHERE id = :id")
+    suspend fun incrementCachedChapters(id: String)
+
+    @Query("UPDATE book SET totalChars = :totalChars WHERE id = :id")
+    suspend fun updateTotalChars(id: String, totalChars: Int)
+
+    @Query("SELECT * FROM book WHERE sourceId = :sourceId AND sourceBookUrl = :bookUrl LIMIT 1")
+    suspend fun findBySourceBook(sourceId: String, bookUrl: String): BookEntity?
+
+    @Query("SELECT * FROM book WHERE sourceId = :sourceId")
+    suspend fun listBySource(sourceId: String): List<BookEntity>
+
     @Query("SELECT COUNT(*) FROM book")
     suspend fun count(): Int
 }

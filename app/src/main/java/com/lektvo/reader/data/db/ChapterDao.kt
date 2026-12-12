@@ -27,6 +27,15 @@ interface ChapterDao {
     @Query("SELECT COUNT(*) FROM chapter WHERE bookId = :bookId")
     suspend fun count(bookId: String): Int
 
+    @Query("UPDATE chapter SET charCount = :charCount WHERE bookId = :bookId AND ordinal = :ordinal")
+    suspend fun updateCharCount(bookId: String, ordinal: Int, charCount: Int)
+
+    @Query("SELECT COALESCE(SUM(charCount), 0) FROM chapter WHERE bookId = :bookId AND charCount > 0")
+    suspend fun knownChars(bookId: String): Int
+
+    @Query("SELECT COUNT(*) FROM chapter WHERE bookId = :bookId AND charCount > 0")
+    suspend fun knownCount(bookId: String): Int
+
     /** 第 ordinal 章之前的累计字数，用于把「章内偏移」折算成全书百分比。 */
     @Query("SELECT COALESCE(SUM(charCount), 0) FROM chapter WHERE bookId = :bookId AND ordinal < :ordinal")
     suspend fun charsBefore(bookId: String, ordinal: Int): Int

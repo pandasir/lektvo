@@ -63,6 +63,106 @@ class BookRepository(
     }
 
     /**
+     * 网络书入库：章节来自源站目录，没有文件偏移，统一记为 -1（见 design.md D2）。
+     */
+    suspend fun insertRemoteBook(book: Book, chapters: List<Chapter>) {
+        require(book.sourceId != null) { "network book needs sourceId" }
+        insertBook(
+            book = book.copy(cachedChapters = 0),
+            chapters = chapters.map { it.copy(byteStart = -1, byteLength = -1) },
+        )
+    }
+
+    /**
+     * 记录一章已缓存：写入真实字数、缓存计数 +1，并重算全书字数估算。
+     *
+     * 估算口径（specs/reading-progress「网络书的进度百分比与字数估算」）：
+     * 已知章节用真实字数，未知章节按已知章节的平均字数补，随缓存推进收敛到真实值。
+     */
+    suspend fun recordChapterCached(bookId: String, ordinal: Int, charCount: Int) {
+        db.withTransaction {
+            chapterDao.updateCharCount(bookId, ordinal, charCount)
+            bookDao.incrementCachedChapters(bookId)
+
+            val knownChars = chapterDao.knownChars(bookId)
+            val knownCount = chapterDao.knownCount(bookId)
+            val book = bookDao.findById(bookId) ?: return@withTransaction
+            if (knownCount <= 0) return@withTransaction
+            val average = knownChars / knownCount
+            val unknown = (book.chapterCount - knownCount).coerceAtLeast(0)
+            bookDao.updateTotalChars(bookId, knownChars + unknown * average)
+        }
+    }
+
+    /** 更新「已缓存章节数」，书架据此区分未缓存 / 部分缓存 / 可离线。 */
+    suspend fun setCachedChapters(bookId: String, count: Int) {
+        bookDao.updateCachedChapters(bookId, count)
+    }
+
+    suspend fun findIdBySourceBook(sourceId: String, bookUrl: String): String? =
+        bookDao.findBySourceBook(sourceId, bookUrl)?.id
+
+    suspend fun booksBySource(sourceId: String): List<String> =
+        bookDao.listBySource(sourceId).map { it.id }
+
+    /**
+     * 目录更新：替换章节索引但**不动缓存文件**，并按地址把阅读位置映射到新目录（任务 7.3）。
+     */
+    suspend fun applyToc(
+        bookId: String,
+        chapters: List<Chapter>,
+        cachedChapters: Int,
+        characterHint: Pair<String?, Int>?,
+    ) {
+        db.withTransaction {
+            val previous = progressDao.find(bookId)
+            chapterDao.deleteByBook(bookId)
+            chapterDao.insertAll(chapters.map { it.toEntity() })
+
+            val knownChars = chapterDao.knownChars(bookId)
+            val knownCount = chapterDao.knownCount(bookId)
+            val average = if (knownCount > 0) knownChars / knownCount else 0
+            val unknown = (chapters.size - knownCount).coerceAtLeast(0)
+            val estimatedTotal = knownChars + unknown * average
+
+            bookDao.findById(bookId)?.let { existing ->
+                bookDao.insert(
+                    existing.copy(
+                        chapterCount = chapters.size,
+                        totalChars = estimatedTotal,
+                        cachedChapters = cachedChapters,
+                    ),
+                )
+            }
+
+            if (previous != null) {
+                val index = com.lektvo.reader.domain.source.ChapterLocator.locate(
+                    chapters = chapters,
+                    chapterUrl = previous.chapterUrl,
+                    savedOrdinal = previous.chapterOrdinal,
+                )
+                val offset = characterHint?.second ?: previous.charOffset
+                val before = chapterDao.charsBefore(bookId, index)
+                progressDao.upsert(
+                    previous.copy(
+                        chapterOrdinal = index,
+                        charOffset = offset,
+                        absoluteChars = before + offset,
+                        chapterUrl = chapters.getOrNull(index)?.remoteUrl,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 清空某本书的章节缓存，源记录与书目本身保留。 */
+    suspend fun clearChapterCache(bookId: String) {
+        files.chaptersDir(bookId).deleteRecursively()
+        bookDao.updateCachedChapters(bookId, 0)
+    }
+
+    /**
      * 重新扫描后整体替换章节索引。
      */
     suspend fun replaceChapters(bookId: String, chapters: List<Chapter>, totalChars: Int) {
@@ -102,8 +202,16 @@ class BookRepository(
 
     suspend fun progress(bookId: String): ReadingProgress? = progressDao.find(bookId)?.toDomain()
 
-    /** 保存进度时同时折算全书绝对字符位置，书架百分比查询就不必再连表。 */
-    suspend fun saveProgress(bookId: String, chapterOrdinal: Int, charOffset: Int) {
+    /**
+     * 保存进度时同时折算全书绝对字符位置，书架百分比查询就不必再连表。
+     * [chapterUrl] 只对网络书有意义：目录刷新后靠它把位置映射回原章（design.md D10）。
+     */
+    suspend fun saveProgress(
+        bookId: String,
+        chapterOrdinal: Int,
+        charOffset: Int,
+        chapterUrl: String? = null,
+    ) {
         val before = chapterDao.charsBefore(bookId, chapterOrdinal)
         progressDao.upsert(
             ReadingProgress(
@@ -112,6 +220,7 @@ class BookRepository(
                 charOffset = charOffset,
                 absoluteChars = before + charOffset,
                 updatedAt = System.currentTimeMillis(),
+                chapterUrl = chapterUrl,
             ).toEntity(),
         )
     }

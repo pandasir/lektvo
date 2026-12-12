@@ -13,6 +13,8 @@ import com.lektvo.reader.domain.reader.Paginated
 import com.lektvo.reader.domain.reader.PaginationEngine
 import com.lektvo.reader.domain.reader.ReaderSettings
 import com.lektvo.reader.domain.reader.ReaderTheme
+import com.lektvo.reader.data.source.FailureMessages
+import com.lektvo.reader.domain.source.ChapterLocator
 import android.graphics.Typeface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,6 +43,8 @@ data class ReaderUiState(
     val boundaryHint: String? = null,
     /** 滚动模式下当前可见区域首字符在原章中的位置（分页模式不使用）。 */
     val scrollSourceOffset: Int = 0,
+    /** 章节加载失败的可读原因；非空时正文区显示错误卡片（任务 6.7）。 */
+    val chapterError: String? = null,
 ) {
     val pageCount: Int get() = paginated?.pageCount ?: 0
     val progressPercent: Float
@@ -98,11 +102,21 @@ class ReaderViewModel(
                 return@launch
             }
             pendingSourceOffset = progress?.charOffset ?: 0
+            // 网络书的目录会变：按地址（再按标题）重定位，序号只作兜底
+            val restoredIndex = if (progress == null) {
+                0
+            } else {
+                ChapterLocator.locate(
+                    chapters = chapters,
+                    chapterUrl = progress.chapterUrl,
+                    savedOrdinal = progress.chapterOrdinal,
+                )
+            }
             _state.update {
                 it.copy(
                     book = book,
                     chapters = chapters,
-                    chapterIndex = (progress?.chapterOrdinal ?: 0).coerceIn(0, (chapters.size - 1).coerceAtLeast(0)),
+                    chapterIndex = restoredIndex,
                     loading = chapters.isEmpty(),
                 )
             }
@@ -169,7 +183,26 @@ class ReaderViewModel(
         }
 
         viewModelScope.launch {
-            val text = withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
+            val text = try {
+                withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (token == loadToken) {
+                    _state.update {
+                        it.copy(
+                            // 失败时也要把「当前是第几章」切过去，否则标题还停在上一次成功的章，
+                            // 用户会以为报错的是上一章
+                            chapterIndex = index,
+                            chapterTitle = chapter.title,
+                            loading = false,
+                            paginated = null,
+                            chapterError = FailureMessages.describe(failure),
+                        )
+                    }
+                }
+                return@launch
+            }
             if (token != loadToken) return@launch
 
             // 超长章节先排前缀，首屏立刻可见；整章排版在后台补全（见 design.md D5）
@@ -235,6 +268,7 @@ class ReaderViewModel(
                 // 滚动模式靠它恢复位置；不写的话重新进入会停在章首
                 scrollSourceOffset = targetSourceOffset,
                 loading = false,
+                chapterError = null,
             )
         }
     }
@@ -247,7 +281,8 @@ class ReaderViewModel(
         val key = cacheKey(chapter.ordinal, settings)
         if (layoutCache[key] != null) return
         viewModelScope.launch {
-            val text = withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
+            val text = runCatching { withContext(Dispatchers.IO) { container.contentSource.load(chapter) } }
+                .getOrNull() ?: return@launch
             val layout = withContext(Dispatchers.Default) {
                 engine.layout(
                     text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface,
@@ -398,7 +433,20 @@ class ReaderViewModel(
     suspend fun persistProgress() {
         val current = _state.value
         if (current.paginated == null) return
-        container.books.saveProgress(bookId, current.chapterIndex, current.currentSourceOffset())
+        container.books.saveProgress(
+            bookId = bookId,
+            chapterOrdinal = current.chapterIndex,
+            charOffset = current.currentSourceOffset(),
+            chapterUrl = current.chapters.getOrNull(current.chapterIndex)?.remoteUrl,
+        )
+    }
+
+    /** 失败后重试当前章：清掉错误并重新抓取（任务 6.7）。 */
+    fun retryChapter() {
+        val current = _state.value
+        if (current.chapters.isEmpty()) return
+        _state.update { it.copy(chapterError = null, loading = true) }
+        loadChapter(current.chapterIndex, restoreTarget(), useCache = false)
     }
 
     /** 滚动模式回报可见区域首字符，用于进度与断点续读。 */

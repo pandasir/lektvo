@@ -8,9 +8,22 @@ import com.lektvo.reader.data.LocalTxtSource
 import com.lektvo.reader.data.SettingsStore
 import com.lektvo.reader.data.db.LektvoDatabase
 import com.lektvo.reader.data.importer.TxtImporter
+import com.lektvo.reader.data.source.BookContentSource
+import com.lektvo.reader.data.source.BookSourceEngine
+import com.lektvo.reader.data.source.CachedChapterSource
+import com.lektvo.reader.data.source.ChapterCache
+import com.lektvo.reader.data.source.HttpFetcher
+import com.lektvo.reader.data.source.NetChapterSource
+import com.lektvo.reader.data.source.RequestLimiter
+import com.lektvo.reader.data.source.RssRepository
+import com.lektvo.reader.data.source.SourceImporter
+import com.lektvo.reader.data.source.SourceRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 手写依赖容器（见 design.md D1）。单模块 + 15 个对象左右，不值得为它引入 Hilt。
@@ -32,7 +45,69 @@ class AppContainer(val appContext: Context) {
 
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
 
-    val contentSource: LocalTxtSource by lazy { LocalTxtSource(files, books) }
+
+    // ---------------------------------------------------------------- 书源
+
+    val requestLimiter: RequestLimiter by lazy { RequestLimiter() }
+
+    val fetcher: HttpFetcher by lazy { HttpFetcher(HttpFetcher.defaultClient(), requestLimiter) }
+
+    val sourceImporter: SourceImporter by lazy { SourceImporter(database.sourceDao()) }
+
+    val sources: SourceRepository by lazy { SourceRepository(database, sourceImporter, fetcher) }
+
+    val bookEngine: BookSourceEngine by lazy { BookSourceEngine(fetcher) }
+
+    val rss: RssRepository by lazy { RssRepository(database, fetcher) }
+
+    val search: com.lektvo.reader.data.source.SourceSearchService by lazy {
+        com.lektvo.reader.data.source.SourceSearchService(books, sources, bookEngine)
+    }
+
+    val chapterCache: ChapterCache by lazy { ChapterCache(files) }
+
+    val cacheManager: com.lektvo.reader.data.source.BookCacheManager by lazy {
+        com.lektvo.reader.data.source.BookCacheManager(
+            books = books,
+            sources = sources,
+            cache = chapterCache,
+            remote = netChapters,
+            engine = bookEngine,
+        )
+    }
+
+    val netChapters: NetChapterSource by lazy { NetChapterSource(books, sources, bookEngine) }
+
+    private val localSource: LocalTxtSource by lazy { LocalTxtSource(files, books) }
+
+    /** 阅读器唯一入口：本地书走文件，网络书走缓存优先（design.md D4）。 */
+    val contentSource: BookContentSource by lazy {
+        BookContentSource(
+            local = localSource,
+            cached = CachedChapterSource(
+                cache = chapterCache,
+                remote = netChapters,
+                onCached = { chapter, chars -> books.recordChapterCached(chapter.bookId, chapter.ordinal, chars) },
+            ),
+            onForgetBook = { id -> localSource.forgetBook(id) },
+        )
+    }
+
+    /**
+     * 来自 `legado://import/...` 的待处理链接。Activity 侧只负责塞进来，
+     * 具体导航由 NavHost 消费后清空——避免把 Intent 逻辑散到每个界面。
+     */
+    private val pendingLegadoLink = MutableStateFlow<String?>(null)
+
+    val legadoLink: StateFlow<String?> = pendingLegadoLink.asStateFlow()
+
+    fun offerLegadoLink(link: String) {
+        pendingLegadoLink.value = link
+    }
+
+    fun consumeLegadoLink() {
+        pendingLegadoLink.value = null
+    }
 
     fun cleanupStaging() {
         files.clearStaging()

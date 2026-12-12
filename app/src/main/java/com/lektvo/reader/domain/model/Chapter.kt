@@ -10,4 +10,11 @@ data class Chapter(
     val byteStart: Long,
     val byteLength: Long,
     val charCount: Int,
-)
+    /**
+     * 网络章的源站地址，也是章节身份（见 design.md D3 / D10）。本地 TXT 为 null，
+     * 此时 [byteStart] / [byteLength] 是文件偏移；网络章的这两个字段无意义，保留 -1。
+     */
+    val remoteUrl: String? = null,
+) {
+    val isRemote: Boolean get() = remoteUrl != null
+}

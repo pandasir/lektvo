@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    书源由用户自行导入，站点里仍有约 39% 是明文 http（见 docs/legado-sources.md）。
+    不放开明文的话，这些源会直接报「网络不可达」，而这不是站点的问题。
+    这里只放开本应用的抓取流量；应用不内置任何域名，也不代理任何请求。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -7,6 +7,7 @@ import java.io.File
  * 私有存储布局（见 design.md D2 / D8）：
  *
  * files/books/{bookId}/source.txt   入库后的原始字节（未转码）
+ * files/books/{bookId}/chapters/    网络书的章节缓存，文件名是章节地址的哈希（见 design.md D3）
  * files/books/.staging/{uuid}/      导入中间态，只有提交后才 rename 成正式目录
  */
 class BookFiles(private val context: Context) {
@@ -20,6 +21,12 @@ class BookFiles(private val context: Context) {
     fun bookDir(bookId: String): File = File(booksRoot, bookId)
 
     fun sourceFile(bookId: String): File = File(bookDir(bookId), "source.txt")
+
+    fun chaptersDir(bookId: String): File = File(bookDir(bookId), "chapters")
+
+    /** 章节缓存文件：按地址哈希命名，与章节序号无关，目录刷新后不会错位。 */
+    fun chapterCacheFile(bookId: String, key: String): File =
+        File(chaptersDir(bookId), "$key.txt")
 
     fun stagingDir(stagingId: String): File = File(stagingRoot, stagingId)
 

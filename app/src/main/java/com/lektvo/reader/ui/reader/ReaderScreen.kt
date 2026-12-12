@@ -283,7 +283,16 @@ fun ReaderScreen(
                     val paginated = state.paginated
                     when {
                         paginated == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("正在排版…", color = palette.secondary)
+                            val error = state.chapterError
+                            if (error != null) {
+                                ChapterErrorCard(
+                                    message = error,
+                                    palette = palette,
+                                    onRetry = { viewModel.retryChapter() },
+                                )
+                            } else {
+                                Text("正在排版…", color = palette.secondary)
+                            }
                         }
 
                         state.settings.flipMode == FlipMode.SCROLL -> ScrollReader(
@@ -717,6 +726,44 @@ private fun ScrollReader(
                 .height(with(density) { (paginated.layoutHeight + paginated.verticalPaddingPx * 2).toDp() }),
         ) {
             drawIntoCanvas { canvas -> paginated.layout.draw(canvas.nativeCanvas) }
+        }
+    }
+}
+
+/** 章节加载失败的面板（任务 6.7）：说清原因 + 给一次重试，不把用户困在空白页。 */
+@Composable
+private fun ChapterErrorCard(
+    message: String,
+    palette: ReaderPalette,
+    onRetry: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.surface,
+        modifier = Modifier.padding(horizontal = Spacing.xl),
+    ) {
+        Column(
+            modifier = Modifier.padding(Spacing.xl),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(Spacing.md))
+            Surface(
+                onClick = onRetry,
+                shape = RoundedCornerShape(50),
+                color = palette.accent,
+                contentColor = palette.onAccent,
+            ) {
+                Text(
+                    text = "重试",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.sm),
+                )
+            }
         }
     }
 }

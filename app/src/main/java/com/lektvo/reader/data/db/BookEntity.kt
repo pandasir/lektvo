@@ -1,5 +1,6 @@
 package com.lektvo.reader.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -14,4 +15,7 @@ data class BookEntity(
     val chapterCount: Int,
     val createdAt: Long,
     val lastOpenedAt: Long?,
+    val sourceId: String? = null,
+    val sourceBookUrl: String? = null,
+    @ColumnInfo(defaultValue = "0") val cachedChapters: Int = 0,
 )

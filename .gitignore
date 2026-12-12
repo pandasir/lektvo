@@ -23,3 +23,6 @@ output.json
 
 # 本地测试产物
 *.hprof
+# JVM crash logs
+hs_err_pid*.log
+replay_pid*.log

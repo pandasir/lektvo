@@ -3,6 +3,7 @@ package com.lektvo.reader
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lektvo.reader.domain.source.SourceKind
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -38,10 +39,14 @@ class SourceResetTest {
 
         // 1. 清空：源 + 已抓的订阅文章（文章外键指向源，源没了就成孤儿）
         val db = container.database.openHelper.writableDatabase
-        val before = kotlinx.coroutines.runBlocking { dao.count("book") + dao.count("rss") }
+        val before = kotlinx.coroutines.runBlocking {
+            dao.count(SourceKind.BOOK.name) + dao.count(SourceKind.RSS.name)
+        }
         db.execSQL("DELETE FROM article")
         db.execSQL("DELETE FROM source")
-        val after = kotlinx.coroutines.runBlocking { dao.count("book") + dao.count("rss") }
+        val after = kotlinx.coroutines.runBlocking {
+            dao.count(SourceKind.BOOK.name) + dao.count(SourceKind.RSS.name)
+        }
         Log.i(TAG, "已清空：$before 条 → 剩余 $after 条")
         check(after == 0) { "清空失败，仍有 $after 条" }
 
@@ -56,11 +61,12 @@ class SourceResetTest {
         if (enable) {
             kotlinx.coroutines.runBlocking { urls.forEach { dao.setEnabled(it, true) } }
         }
-        val bookCount = kotlinx.coroutines.runBlocking { dao.count("book") }
-        val enabledCount = kotlinx.coroutines.runBlocking { dao.enabledCount("book") }
-        val rssCount = kotlinx.coroutines.runBlocking { dao.count("rss") }
+        val bookCount = kotlinx.coroutines.runBlocking { dao.count(SourceKind.BOOK.name) }
+        val enabledCount = kotlinx.coroutines.runBlocking { dao.enabledCount(SourceKind.BOOK.name) }
+        val rssCount = kotlinx.coroutines.runBlocking { dao.count(SourceKind.RSS.name) }
         Log.i(TAG, "最终：书源 $bookCount 条，启用 $enabledCount 条，订阅源 $rssCount 条")
-        check(bookCount == summary.added + summary.updated) { "条数不符：库里 $bookCount，导入 ${summary.added + summary.updated}" }
+        val total = bookCount + rssCount
+        check(total == summary.added + summary.updated) { "条数不符：库里 $total，导入 ${summary.added + summary.updated}" }
     }
 
     private companion object {

@@ -7,6 +7,9 @@ import android.text.Layout
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.StaticLayout
+import android.text.style.AlignmentSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.text.TextPaint
 import android.text.style.LineHeightSpan
 
@@ -19,6 +22,30 @@ import android.text.style.LineHeightSpan
 class PaginationEngine {
 
     companion object {
+        /** 章节标题相对正文的放大倍数 */
+        const val TITLE_SCALE = 1.35f
+
+        /** 标题下方的额外留白（dp），叠在段后间距之上 */
+        const val TITLE_EXTRA_GAP_DP = 14f
+
+        /** 标题只处理合理长度的一行，太长的多半是正文而不是标题 */
+        private const val MAX_TITLE_CHARS = 40
+
+        /**
+         * 章节正文的第一行是否就是目录里的章节标题。
+         * 是的话才把它当标题排（放大、加粗、居中），否则正文首段保持原样。
+         */
+        private fun startsWithTitle(chapterText: String, title: String?): Boolean {
+            if (title.isNullOrBlank()) return false
+            val first = chapterText.replace("\r\n", "\n").split('\n')
+                .firstOrNull { it.isNotBlank() }?.trim() ?: return false
+            val normalizedTitle = title.filterNot { it.isWhitespace() }
+            val normalizedFirst = first.filterNot { it.isWhitespace() }
+            if (normalizedTitle.isEmpty() || normalizedFirst.isEmpty()) return false
+            if (normalizedFirst.length > MAX_TITLE_CHARS) return false
+            return normalizedFirst == normalizedTitle
+        }
+
         /**
          * 段后间距：只在段落的最后一行下沿加。
          *
@@ -59,8 +86,11 @@ class PaginationEngine {
         scaledDensity: Float,
         typeface: Typeface,
         maxChars: Int? = null,
+        /** 目录里的章节标题；正文首行与它一致时按标题排版 */
+        title: String? = null,
     ): ChapterLayout {
-        val full = DisplayText.from(chapterText, settings.indentChars)
+        val hasTitle = startsWithTitle(chapterText, title)
+        val full = DisplayText.from(chapterText, settings.indentChars, indentFirstParagraph = !hasTitle)
         val partial = maxChars != null && full.text.length > maxChars
         val display = if (partial) truncateAtParagraph(full, maxChars!!) else full
 
@@ -73,21 +103,45 @@ class PaginationEngine {
             color = settings.theme.textArgb
         }
 
+        // 标题段：正文首段就是章节标题时，居中、加粗、放大，并在下方多留一点空白
+        val titleEnd = if (hasTitle) {
+            display.text.indexOf('\n').let { if (it < 0) display.text.length else it }
+        } else {
+            -1
+        }
+
         val baseMetrics = Paint.FontMetricsInt().also { paint.getFontMetricsInt(it) }
         val spanned = SpannableString(display.text).apply {
             val extra = settings.paragraphSpacingDp * density
-            if (extra > 0 && isNotEmpty()) {
+            if (titleEnd > 0) {
+                setSpan(RelativeSizeSpan(TITLE_SCALE), 0, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(StyleSpan(Typeface.BOLD), 0, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(
+                    AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER),
+                    0,
+                    titleEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+            if (extra > 0 || titleEnd > 0) {
                 var start = 0
                 while (start <= length) {
                     val newline = indexOf('\n', start)
                     val end = if (newline < 0) length else newline
                     if (end > start) {
-                        setSpan(
-                            ParagraphSpacingSpan(extra.toInt(), baseMetrics.descent, baseMetrics.bottom),
-                            start,
-                            end,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                        )
+                        val gap = if (start == 0 && titleEnd > 0) {
+                            extra + TITLE_EXTRA_GAP_DP * density
+                        } else {
+                            extra
+                        }
+                        if (gap > 0) {
+                            setSpan(
+                                ParagraphSpacingSpan(gap.toInt(), baseMetrics.descent, baseMetrics.bottom),
+                                start,
+                                end,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                        }
                     }
                     if (newline < 0) break
                     start = newline + 1

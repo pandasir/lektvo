@@ -36,6 +36,7 @@ data class ReaderUiState(
     val controlsVisible: Boolean = false,
     val tocOpen: Boolean = false,
     val settingsOpen: Boolean = false,
+    val detailOpen: Boolean = false,
     val loading: Boolean = true,
     val boundaryHint: String? = null,
     /** 滚动模式下当前可见区域首字符在原章中的位置（分页模式不使用）。 */
@@ -79,6 +80,12 @@ class ReaderViewModel(
     private var completionJob: Job? = null
     private var loadToken = 0
 
+    /**
+     * 还没排出第一页时（视口未就绪 / 章节未加载）要恢复的章内偏移。
+     * 没有它的话，[onViewport] 只能退回到 0，重新进入时就会停在章首。
+     */
+    private var pendingSourceOffset: Int? = null
+
     init {
         viewModelScope.launch {
             val settings = container.settings.readerSettings.first()
@@ -90,6 +97,7 @@ class ReaderViewModel(
                 _state.update { it.copy(loading = false) }
                 return@launch
             }
+            pendingSourceOffset = progress?.charOffset ?: 0
             _state.update {
                 it.copy(
                     book = book,
@@ -115,8 +123,7 @@ class ReaderViewModel(
                 if (changedLayout && viewportWidth > 0 && current.chapters.isNotEmpty()) {
                     loadChapter(
                         index = _state.value.chapterIndex,
-                        targetSourceOffset = _state.value.paginated
-                            ?.pages?.getOrNull(_state.value.pageIndex)?.startSource ?: 0,
+                        targetSourceOffset = restoreTarget(),
                         useCache = false,
                     )
                 }
@@ -132,8 +139,16 @@ class ReaderViewModel(
         this.scaledDensity = scaledDensity
         val current = _state.value
         if (current.chapters.isEmpty()) return
-        val target = current.paginated?.pages?.getOrNull(current.pageIndex)?.startSource ?: 0
-        loadChapter(current.chapterIndex, target, useCache = false)
+        loadChapter(current.chapterIndex, restoreTarget(), useCache = false)
+    }
+
+    /**
+     * 重排时要回到的章内偏移：已经排过版就用当前位置，否则用落库的进度。
+     * 滚动模式必须取滚动位置而不是页起点，否则恢复后会偏到页首。
+     */
+    private fun restoreTarget(): Int {
+        val current = _state.value
+        return if (current.paginated != null) current.currentSourceOffset() else (pendingSourceOffset ?: 0)
     }
 
     private fun loadChapter(index: Int, targetSourceOffset: Int, useCache: Boolean = true) {
@@ -169,6 +184,7 @@ class ReaderViewModel(
                         scaledDensity = scaledDensity,
                         typeface = typeface,
                         maxChars = PREFIX_CHARS,
+                        title = chapter.title,
                     )
                 }
                 if (token != loadToken) return@launch
@@ -178,6 +194,7 @@ class ReaderViewModel(
                     Paginated(prefix, engine.pack(prefix), complete = false),
                     targetSourceOffset,
                 )
+                scheduleSave()
             }
 
             completionJob = viewModelScope.launch {
@@ -190,12 +207,13 @@ class ReaderViewModel(
                         density = density,
                         scaledDensity = scaledDensity,
                         typeface = typeface,
+                        title = chapter.title,
                     )
                 }
                 if (token != loadToken) return@launch
                 layoutCache.put(key, full)
-                val keepSource = _state.value.paginated?.pages
-                    ?.getOrNull(_state.value.pageIndex)?.startSource ?: targetSourceOffset
+                val keepSource = _state.value.paginated?.let { _state.value.currentSourceOffset() }
+                    ?: targetSourceOffset
                 publish(index, chapter, Paginated(full, engine.pack(full), complete = true), keepSource)
                 prefetch(chapters.getOrNull(index + 1), settings)
                 scheduleSave()
@@ -204,6 +222,7 @@ class ReaderViewModel(
     }
 
     private fun publish(index: Int, chapter: Chapter, paginated: Paginated, targetSourceOffset: Int) {
+        pendingSourceOffset = null
         _state.update {
             it.copy(
                 chapterIndex = index,
@@ -213,6 +232,8 @@ class ReaderViewModel(
                     paginated.pages,
                     paginated.displayText.displayOf(targetSourceOffset),
                 ),
+                // 滚动模式靠它恢复位置；不写的话重新进入会停在章首
+                scrollSourceOffset = targetSourceOffset,
                 loading = false,
             )
         }
@@ -228,7 +249,10 @@ class ReaderViewModel(
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
             val layout = withContext(Dispatchers.Default) {
-                engine.layout(text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface)
+                engine.layout(
+                    text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface,
+                    title = chapter.title,
+                )
             }
             layoutCache.put(key, layout)
         }
@@ -239,47 +263,66 @@ class ReaderViewModel(
     fun nextPage(): Boolean {
         val current = _state.value
         val paginated = current.paginated ?: return false
-        if (!paginated.complete && current.pageIndex >= paginated.pageCount - 1) {
-            // 已到已算完的最后一页：等后台补全后继续
-            val job = completionJob
-            if (job != null) {
-                viewModelScope.launch {
-                    job.join()
-                    if (_state.value.chapterIndex == current.chapterIndex) nextPage()
-                }
+        val scrolling = current.settings.flipMode == FlipMode.SCROLL
+
+        if (!paginated.complete) {
+            if (scrolling) {
+                // 滚动模式：正文还在后台补全，补全后能接着往下滚，不能把当前末尾当成章末
                 return true
             }
+            if (current.pageIndex >= paginated.pageCount - 1) {
+                // 已到已算完的最后一页：等后台补全后继续
+                val job = completionJob
+                if (job != null) {
+                    viewModelScope.launch {
+                        job.join()
+                        if (_state.value.chapterIndex == current.chapterIndex) nextPage()
+                    }
+                    return true
+                }
+            }
         }
-        return if (current.pageIndex < paginated.pageCount - 1) {
-            _state.update { it.copy(pageIndex = it.pageIndex + 1, boundaryHint = null) }
-            scheduleSave()
-            true
-        } else if (current.chapterIndex < current.chapters.lastIndex) {
-            loadChapter(current.chapterIndex + 1, 0)
-            scheduleSave()
-            true
-        } else {
-            _state.update { it.copy(boundaryHint = "已经是全书最后一页") }
-            false
+
+        return when {
+            // 滚动模式没有「页」的概念：滚到底就是下一章
+            !scrolling && current.pageIndex < paginated.pageCount - 1 -> {
+                _state.update { it.copy(pageIndex = it.pageIndex + 1, boundaryHint = null) }
+                scheduleSave()
+                true
+            }
+            current.chapterIndex < current.chapters.lastIndex -> {
+                // 进度由 loadChapter 排完版后落库：这里立刻存会把「上一章」写进去
+                loadChapter(current.chapterIndex + 1, 0)
+                true
+            }
+            else -> {
+                _state.update { it.copy(boundaryHint = "已经是全书最后一页") }
+                false
+            }
         }
     }
 
     fun prevPage(): Boolean {
         val current = _state.value
         val paginated = current.paginated ?: return false
-        return if (current.pageIndex > 0) {
-            _state.update { it.copy(pageIndex = it.pageIndex - 1, boundaryHint = null) }
-            scheduleSave()
-            true
-        } else if (current.chapterIndex > 0) {
-            val previous = current.chapters.getOrNull(current.chapterIndex - 1)
-            val previousChars = previous?.charCount ?: 0
-            loadChapter(current.chapterIndex - 1, (previousChars - 1).coerceAtLeast(0))
-            scheduleSave()
-            true
-        } else {
-            _state.update { it.copy(boundaryHint = "已经是全书第一页") }
-            false
+        val scrolling = current.settings.flipMode == FlipMode.SCROLL
+        return when {
+            // 滚动模式的 pageIndex 不跟随滚动，不能拿它判断是否在章首
+            !scrolling && current.pageIndex > 0 -> {
+                _state.update { it.copy(pageIndex = it.pageIndex - 1, boundaryHint = null) }
+                scheduleSave()
+                true
+            }
+            current.chapterIndex > 0 -> {
+                val previous = current.chapters.getOrNull(current.chapterIndex - 1)
+                val previousChars = previous?.charCount ?: 0
+                loadChapter(current.chapterIndex - 1, (previousChars - 1).coerceAtLeast(0))
+                true
+            }
+            else -> {
+                _state.update { it.copy(boundaryHint = "已经是全书第一页") }
+                false
+            }
         }
     }
 
@@ -288,10 +331,13 @@ class ReaderViewModel(
     }
 
     fun jumpToChapter(ordinal: Int) {
-        _state.update { it.copy(tocOpen = false) }
+        _state.update { it.copy(tocOpen = false, detailOpen = false) }
+        // 进度由 loadChapter 排完版后落库；这里立刻存的话写的还是跳之前的章节
         loadChapter(ordinal, 0)
-        scheduleSave(immediate = true)
     }
+
+    /** 从头阅读：回到第一章首页。 */
+    fun restartFromBeginning() = jumpToChapter(0)
 
     // ------------------------------------------------------------ 界面状态
 
@@ -306,6 +352,10 @@ class ReaderViewModel(
     fun openSettings() { _state.update { it.copy(settingsOpen = true, controlsVisible = false) } }
 
     fun closeSettings() { _state.update { it.copy(settingsOpen = false) } }
+
+    fun openDetail() { _state.update { it.copy(detailOpen = true, controlsVisible = false) } }
+
+    fun closeDetail() { _state.update { it.copy(detailOpen = false) } }
 
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
         viewModelScope.launch { container.settings.updateReaderSettings(transform) }
@@ -331,6 +381,10 @@ class ReaderViewModel(
 
     fun toggleVolumeKeyFlip() = updateSettings { it.copy(volumeKeyFlip = !it.volumeKeyFlip) }
 
+    fun toggleKeepScreenOn() = updateSettings { it.copy(keepScreenOn = !it.keepScreenOn) }
+
+    fun togglePageInfo() = updateSettings { it.copy(pageInfo = !it.pageInfo) }
+
     // ------------------------------------------------------------ 进度
 
     private fun scheduleSave(immediate: Boolean = false) {
@@ -343,13 +397,8 @@ class ReaderViewModel(
 
     suspend fun persistProgress() {
         val current = _state.value
-        val paginated = current.paginated ?: return
-        val within = if (current.settings.flipMode == FlipMode.SCROLL) {
-            current.scrollSourceOffset
-        } else {
-            paginated.pages.getOrNull(current.pageIndex)?.startSource ?: return
-        }
-        container.books.saveProgress(bookId, current.chapterIndex, within)
+        if (current.paginated == null) return
+        container.books.saveProgress(bookId, current.chapterIndex, current.currentSourceOffset())
     }
 
     /** 滚动模式回报可见区域首字符，用于进度与断点续读。 */
@@ -360,9 +409,18 @@ class ReaderViewModel(
     }
 
     fun onStop() {
-        viewModelScope.launch { persistProgress() }
+        // 用应用级作用域：退出阅读器时 ViewModel 会被立刻清掉，viewModelScope 里的写入会被取消
+        container.appScope.launch { persistProgress() }
     }
 }
+
+/** 当前阅读位置（原章字符偏移）：滚动模式看滚动位置，分页模式看当前页起点。 */
+private fun ReaderUiState.currentSourceOffset(): Int =
+    if (settings.flipMode == FlipMode.SCROLL) {
+        scrollSourceOffset
+    } else {
+        paginated?.pages?.getOrNull(pageIndex)?.startSource ?: 0
+    }
 
 private const val LARGE_CHAPTER_CHARS = 20_000
 private const val PREFIX_CHARS = 8_000

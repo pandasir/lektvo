@@ -31,7 +31,12 @@ class DisplayText(
     companion object {
         const val INDENT_CHAR = '\u3000'
 
-        fun from(chapterText: String, indentChars: Int = 2): DisplayText {
+        fun from(
+            chapterText: String,
+            indentChars: Int = 2,
+            /** false 时首段不补缩进：章节标题要居中，不能顶著两个全角空格 */
+            indentFirstParagraph: Boolean = true,
+        ): DisplayText {
             val normalized = chapterText.replace("\r\n", "\n").replace('\r', '\n')
             val builder = StringBuilder(normalized.length + 64)
             val mapping = IntArray(normalized.length + 64)
@@ -61,10 +66,12 @@ class DisplayText(
                     if (mapSize < mapping.size) mapping[mapSize] = contentStart
                     mapSize++
                 }
-                repeat(indentChars.coerceIn(0, 4)) {
-                    builder.append(INDENT_CHAR)
-                    if (mapSize < mapping.size) mapping[mapSize] = contentStart
-                    mapSize++
+                if (wroteAny || indentFirstParagraph) {
+                    repeat(indentChars.coerceIn(0, 4)) {
+                        builder.append(INDENT_CHAR)
+                        if (mapSize < mapping.size) mapping[mapSize] = contentStart
+                        mapSize++
+                    }
                 }
                 trimmed.forEachIndexed { offset, ch ->
                     builder.append(ch)

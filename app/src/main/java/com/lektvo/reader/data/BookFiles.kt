@@ -58,5 +58,8 @@ class BookFiles(private val context: Context) {
 
     fun deleteBook(bookId: String): Boolean = bookDir(bookId).deleteRecursively()
 
+    /** 书库占用（不含 staging），供设置页展示。 */
+    fun storageBytes(): Long = booksRoot.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
     fun freeBytes(): Long = context.filesDir.usableSpace
 }

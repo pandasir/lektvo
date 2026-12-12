@@ -17,6 +17,7 @@ enum class FlipMode(val label: String) {
     COVER("覆盖"),
     SLIDE("滑动"),
     SCROLL("上下滚动"),
+    NONE("无动画"),
 }
 
 /**
@@ -33,6 +34,10 @@ data class ReaderSettings(
     val flipMode: FlipMode = FlipMode.COVER,
     val volumeKeyFlip: Boolean = true,
     val brightness: Float = -1f,
+    /** 阅读时保持屏幕常亮。 */
+    val keepScreenOn: Boolean = true,
+    /** 是否显示页眉（章节名）与页脚（时间 / 电量 / 页码）。只影响可视区域高度，不进缓存 key。 */
+    val pageInfo: Boolean = true,
 ) {
     fun configHash(): Int {
         var result = fontSizeSp.hashCode()

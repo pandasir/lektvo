@@ -42,9 +42,9 @@ val LektvoTypography = Typography(
         lineHeight = 22.sp,
     ),
     bodyLarge = TextStyle(
-        fontFamily = Serif,
+        fontFamily = Sans,
         fontSize = 16.sp,
-        lineHeight = 26.sp,
+        lineHeight = 24.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = Sans,

@@ -33,6 +33,17 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[viewModeKey] = mode.name }
     }
 
+    // ------------------------------------------------------------ 外观
+
+    val appearanceMode: Flow<AppearanceMode> =
+        context.settingsDataStore.data.map { prefs ->
+            AppearanceMode.entries.firstOrNull { it.name == prefs[appearanceKey] } ?: AppearanceMode.SYSTEM
+        }
+
+    suspend fun setAppearanceMode(mode: AppearanceMode) {
+        context.settingsDataStore.edit { it[appearanceKey] = mode.name }
+    }
+
     // ------------------------------------------------------------ 阅读器偏好
 
     val readerSettings: Flow<ReaderSettings> = context.settingsDataStore.data.map { prefs ->
@@ -47,6 +58,8 @@ class SettingsStore(private val context: Context) {
             flipMode = FlipMode.entries.firstOrNull { it.name == prefs[flipModeKey] } ?: FlipMode.COVER,
             volumeKeyFlip = prefs[volumeKeyFlipKey] ?: true,
             brightness = prefs[brightnessKey] ?: -1f,
+            keepScreenOn = prefs[keepScreenOnKey] ?: true,
+            pageInfo = prefs[pageInfoKey] ?: true,
         )
     }
 
@@ -63,6 +76,8 @@ class SettingsStore(private val context: Context) {
                 flipMode = FlipMode.entries.firstOrNull { it.name == prefs[flipModeKey] } ?: FlipMode.COVER,
                 volumeKeyFlip = prefs[volumeKeyFlipKey] ?: true,
                 brightness = prefs[brightnessKey] ?: -1f,
+                keepScreenOn = prefs[keepScreenOnKey] ?: true,
+                pageInfo = prefs[pageInfoKey] ?: true,
             )
             val next = transform(current)
             prefs[fontSizeKey] = next.fontSizeSp
@@ -75,10 +90,13 @@ class SettingsStore(private val context: Context) {
             prefs[flipModeKey] = next.flipMode.name
             prefs[volumeKeyFlipKey] = next.volumeKeyFlip
             prefs[brightnessKey] = next.brightness
+            prefs[keepScreenOnKey] = next.keepScreenOn
+            prefs[pageInfoKey] = next.pageInfo
         }
     }
 
     private companion object {
+        val appearanceKey = stringPreferencesKey("appearance_mode")
         val fontSizeKey = floatPreferencesKey("reader_font_size")
         val lineSpacingKey = floatPreferencesKey("reader_line_spacing")
         val paragraphSpacingKey = floatPreferencesKey("reader_paragraph_spacing")
@@ -89,7 +107,16 @@ class SettingsStore(private val context: Context) {
         val flipModeKey = stringPreferencesKey("reader_flip_mode")
         val volumeKeyFlipKey = booleanPreferencesKey("reader_volume_flip")
         val brightnessKey = floatPreferencesKey("reader_brightness")
+        val keepScreenOnKey = booleanPreferencesKey("reader_keep_screen_on")
+        val pageInfoKey = booleanPreferencesKey("reader_page_info")
     }
 }
 
 enum class ShelfViewMode { GRID, LIST }
+
+/** 书架 / 导入等非阅读界面的明暗模式。阅读器始终使用自己的阅读主题。 */
+enum class AppearanceMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+}

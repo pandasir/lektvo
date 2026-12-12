@@ -48,6 +48,10 @@ class BookRepository(
         bookDao.updateMeta(bookId, title, author)
     }
 
+    suspend fun updateCoverUrl(bookId: String, coverUrl: String?) {
+        bookDao.updateCoverUrl(bookId, coverUrl)
+    }
+
     suspend fun touch(bookId: String, timestamp: Long = System.currentTimeMillis()) {
         bookDao.touch(bookId, timestamp)
     }

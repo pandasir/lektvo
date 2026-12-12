@@ -22,6 +22,9 @@ class BookFiles(private val context: Context) {
 
     fun sourceFile(bookId: String): File = File(bookDir(bookId), "source.txt")
 
+    /** 书籍封面缓存（网络书下载后落盘，或本地书用户自选封面；随 [deleteBook] 一并清理）。 */
+    fun coverFile(bookId: String): File = File(bookDir(bookId), "cover.img")
+
     fun chaptersDir(bookId: String): File = File(bookDir(bookId), "chapters")
 
     /** 章节缓存文件：按地址哈希命名，与章节序号无关，目录刷新后不会错位。 */

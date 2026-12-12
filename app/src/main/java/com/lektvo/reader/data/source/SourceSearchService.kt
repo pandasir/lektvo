@@ -127,6 +127,7 @@ class SourceSearchService(
             sourceId = hit.sourceId,
             sourceBookUrl = hit.book.bookUrl,
             cachedChapters = 0,
+            coverUrl = toc.coverUrl ?: hit.book.coverUrl,
         )
         val chapters = toc.chapters.map { chapter ->
             Chapter(

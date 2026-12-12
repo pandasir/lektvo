@@ -36,6 +36,7 @@ sealed class SourceFailure(message: String) : Exception(message) {
 data class TocResult(
     val chapters: List<SourceChapter>,
     val tocUrl: String,
+    val coverUrl: String? = null,
 )
 
 /**
@@ -138,6 +139,11 @@ class BookSourceEngine(
             ?.ifEmpty { null }
             ?: infoResponse.url
 
+        val coverUrl = parseOptionalValue(source.bookInfo.coverUrl ?: source.search.coverUrl, RuleDefaults.LINK)
+            ?.let { infoEvaluator.evaluateValue(it).trim() }
+            ?.let { absolute(it, infoResponse.url) }
+            ?.ifEmpty { null }
+
         val rules = source.toc
         val listRule = RuleParser.parseList(rules.chapterList)
         if (!listRule.isUsable) throw SourceFailure.NoMatch("目录列表")
@@ -160,7 +166,7 @@ class BookSourceEngine(
             page++
         }
 
-        return TocResult(chapters = chapters, tocUrl = tocUrl)
+        return TocResult(chapters = chapters, tocUrl = tocUrl, coverUrl = coverUrl)
     }
 
     /** 正文：取到 html/文本后清洗；多页正文按续页规则拼接（最多 [maxPages] 页）。 */

@@ -112,7 +112,11 @@ class BookCacheManager(
         val oldByUrl = oldChapters.associateBy { it.remoteUrl }
         val progress = books.progress(bookId)
 
-        val fetched: List<SourceChapter> = engine.toc(source, bookUrl).chapters
+        val tocResult = engine.toc(source, bookUrl)
+        val fetched: List<SourceChapter> = tocResult.chapters
+        if (book.coverUrl.isNullOrBlank() && !tocResult.coverUrl.isNullOrBlank()) {
+            books.updateCoverUrl(bookId, tocResult.coverUrl)
+        }
         val newChapters = fetched.mapIndexed { index, item ->
             val previous = oldByUrl[item.url]
             Chapter(

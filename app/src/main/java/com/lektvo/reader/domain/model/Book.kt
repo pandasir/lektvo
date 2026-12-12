@@ -32,6 +32,8 @@ data class Book(
     val sourceBookUrl: String? = null,
     /** 已落盘的章节数，用于区分「未缓存 / 部分缓存 / 可离线」；本地 TXT 恒等于 [chapterCount]。 */
     val cachedChapters: Int = chapterCount,
+    /** 封面地址（网络书由书源抓取；本地书默认 null，可由用户自定义封面）。 */
+    val coverUrl: String? = null,
 ) {
     val isRemote: Boolean get() = sourceId != null
 }

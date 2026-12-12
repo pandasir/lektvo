@@ -82,7 +82,11 @@ fun BookDetailSheet(
                     BookCover(
                         title = info.title,
                         modifier = Modifier.size(width = 66.dp, height = 92.dp),
-                        corner = 12.dp,
+                        corner = 10.dp,
+                        bookId = info.id,
+                        coverUrl = info.coverUrl,
+                        sourceId = info.sourceId,
+                        sourceBookUrl = info.sourceBookUrl,
                     )
                     Spacer(Modifier.width(Spacing.lg))
                     Column(modifier = Modifier.weight(1f)) {

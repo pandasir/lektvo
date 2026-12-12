@@ -28,6 +28,9 @@ interface BookDao {
     @Query("UPDATE book SET title = :title, author = :author WHERE id = :id")
     suspend fun updateMeta(id: String, title: String, author: String?)
 
+    @Query("UPDATE book SET coverUrl = :coverUrl WHERE id = :id")
+    suspend fun updateCoverUrl(id: String, coverUrl: String?)
+
     @Query("UPDATE book SET lastOpenedAt = :timestamp WHERE id = :id")
     suspend fun touch(id: String, timestamp: Long)
 

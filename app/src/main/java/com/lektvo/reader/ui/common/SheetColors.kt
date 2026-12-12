@@ -48,4 +48,7 @@ data class BookInfo(
     val finished: Boolean,
     val chapterLabel: String,
     val sourceFileName: String,
+    val coverUrl: String? = null,
+    val sourceId: String? = null,
+    val sourceBookUrl: String? = null,
 )

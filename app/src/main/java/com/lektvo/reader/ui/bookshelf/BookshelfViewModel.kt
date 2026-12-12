@@ -48,6 +48,9 @@ data class ShelfCard(
     val sourceFileName: String = "",
     val isRemote: Boolean = false,
     val cacheState: com.lektvo.reader.domain.model.BookCacheState = com.lektvo.reader.domain.model.BookCacheState.LOCAL,
+    val coverUrl: String? = null,
+    val sourceId: String? = null,
+    val sourceBookUrl: String? = null,
 ) {
     fun toInfo(): BookInfo = BookInfo(
         id = id,
@@ -63,6 +66,9 @@ data class ShelfCard(
         finished = finished,
         chapterLabel = chapterLabel,
         sourceFileName = sourceFileName,
+        coverUrl = coverUrl,
+        sourceId = sourceId,
+        sourceBookUrl = sourceBookUrl,
     )
 }
 
@@ -158,6 +164,9 @@ object ShelfProjection {
             sourceFileName = book.sourceFileName,
             isRemote = book.isRemote,
             cacheState = cacheStateOf(book, availableSources),
+            coverUrl = book.coverUrl,
+            sourceId = book.sourceId,
+            sourceBookUrl = book.sourceBookUrl,
         )
     }
 
@@ -334,6 +343,18 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { repository.updateMeta(card.id, title.trim(), author?.trim()?.ifBlank { null }) }
     }
 
+    fun setCustomCover(bookId: String, uri: android.net.Uri) {
+        viewModelScope.launch {
+            container.covers.saveCustomCover(bookId, uri, container.appContext.contentResolver)
+        }
+    }
+
+    fun clearCover(bookId: String) {
+        viewModelScope.launch {
+            container.covers.clearCover(bookId)
+        }
+    }
+
     fun startDelete(card: ShelfCard) {
         detail.value = null
         deleting.value = card
@@ -380,6 +401,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     private suspend fun removeBooks(ids: List<String>) {
         ids.forEach { id ->
             container.contentSource.forgetBook(id)
+            container.covers.evict(id)
             repository.delete(id)
         }
     }

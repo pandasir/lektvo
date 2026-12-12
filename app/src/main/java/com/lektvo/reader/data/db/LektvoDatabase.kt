@@ -12,10 +12,13 @@ import androidx.room.RoomDatabase
         SourceEntity::class,
         ArticleEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
-    // v1 -> v2 全部是加列与加表（见 design.md D9），自动迁移即可覆盖
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    // v1 -> v2 / v2 -> v3 均为加列与加表，自动迁移即可覆盖
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2),
+        AutoMigration(from = 2, to = 3),
+    ],
 )
 abstract class LektvoDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao

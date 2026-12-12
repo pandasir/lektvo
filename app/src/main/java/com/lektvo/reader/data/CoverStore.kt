@@ -1,0 +1,257 @@
+package com.lektvo.reader.data
+
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
+import com.lektvo.reader.data.source.BookSourceEngine
+import com.lektvo.reader.data.source.HttpFetcher
+import com.lektvo.reader.data.source.SourceRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * 书籍封面 Cache-First 缓存与自定义封面存储：
+ * 1. 优先命中内存 LRU 缓存（滑动零卡顿）；
+ * 2. 其次读取私有目录 `files/books/{bookId}/cover.img`（离线秒开）；
+ * 3. 网络书未落盘时按需通过 OkHttp 下载并原子落盘；老网络书缺 `coverUrl` 时自动回源补抓一次。
+ */
+class CoverStore(
+    private val files: BookFiles,
+    private val books: BookRepository,
+    private val sources: SourceRepository,
+    private val engine: BookSourceEngine,
+    client: OkHttpClient = HttpFetcher.defaultClient(),
+) {
+    private val http: OkHttpClient = client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    // 约 16 MiB 内存缓存（按 KB 计）
+    private val memory = object : LruCache<String, Bitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    private val bookLocks = ConcurrentHashMap<String, Mutex>()
+    private val failedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val backfilledIds = ConcurrentHashMap.newKeySet<String>()
+
+    private val _revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val revisions: StateFlow<Map<String, Long>> = _revisions.asStateFlow()
+
+    /** 同步读取内存缓存，供 Compose 首次组合免闪烁展示。 */
+    fun peekMemory(bookId: String): Bitmap? = memory.get(bookId)
+
+    /** 检查磁盘是否已有封面（自定义封面或已缓存的网络封面）。 */
+    fun hasLocalCover(bookId: String): Boolean {
+        val file = files.coverFile(bookId)
+        return file.isFile && file.length() > 0L
+    }
+
+    /**
+     * Cache-First 加载封面：内存 -> 磁盘 -> 网络下载（含老网络书补抓）。
+     * 任何失败均静默返回 null，由 UI 无缝回退到精装首字封面。
+     */
+    suspend fun load(
+        bookId: String,
+        coverUrl: String?,
+        sourceId: String? = null,
+        sourceBookUrl: String? = null,
+    ): Bitmap? {
+        memory.get(bookId)?.let { return it }
+
+        val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
+        return mutex.withLock {
+            memory.get(bookId)?.let { return@withLock it }
+
+            withContext(Dispatchers.IO) {
+                // 1. 磁盘缓存
+                val diskFile = files.coverFile(bookId)
+                if (diskFile.isFile && diskFile.length() > 0L) {
+                    decodeSampledFile(diskFile, MAX_COVER_PX)?.let { bmp ->
+                        memory.put(bookId, bmp)
+                        return@withContext bmp
+                    }
+                    // 文件损坏则清理掉，避免下次继续命中坏文件
+                    diskFile.delete()
+                }
+
+                // 2. 确定封面 URL（老网络书未存 coverUrl 时回源补抓一次）
+                var resolvedUrl = coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                if (resolvedUrl == null && sourceId != null && sourceBookUrl != null && backfilledIds.add(bookId)) {
+                    resolvedUrl = backfillRemoteCoverUrl(bookId, sourceId, sourceBookUrl)
+                }
+
+                if (resolvedUrl == null || resolvedUrl in failedUrls) return@withContext null
+
+                // 3. 下载并原子落盘
+                val bytes = downloadBytes(resolvedUrl, referer = sourceId)
+                if (bytes == null || bytes.isEmpty()) {
+                    failedUrls.add(resolvedUrl)
+                    return@withContext null
+                }
+
+                val bitmap = decodeSampledBytes(bytes, MAX_COVER_PX)
+                if (bitmap == null) {
+                    failedUrls.add(resolvedUrl)
+                    return@withContext null
+                }
+
+                writeAtomically(diskFile, bytes)
+                memory.put(bookId, bitmap)
+                bumpRevision(bookId)
+                bitmap
+            }
+        }
+    }
+
+    /** 保存用户从相册挑选的自定义封面（缩放并压缩为 JPEG 存入书籍私有目录）。 */
+    suspend fun saveCustomCover(bookId: String, uri: Uri, contentResolver: ContentResolver): Boolean {
+        val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val rawBytes = runCatching {
+                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull() ?: return@withContext false
+
+                val bitmap = decodeSampledBytes(rawBytes, MAX_CUSTOM_PX) ?: return@withContext false
+                val encoded = ByteArrayOutputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                    out.toByteArray()
+                }
+                val target = files.coverFile(bookId)
+                if (!writeAtomically(target, encoded)) return@withContext false
+
+                memory.put(bookId, bitmap)
+                bumpRevision(bookId)
+                true
+            }
+        }
+    }
+
+    /** 清除本地封面缓存 / 自定义封面，恢复精装首字占位封面。 */
+    suspend fun clearCover(bookId: String) {
+        val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                files.coverFile(bookId).delete()
+                memory.remove(bookId)
+                // 同时清空数据库 coverUrl，避免网络书立刻重新下载回来
+                books.updateCoverUrl(bookId, null)
+                backfilledIds.add(bookId)
+                bumpRevision(bookId)
+            }
+        }
+    }
+
+    fun evict(bookId: String) {
+        memory.remove(bookId)
+        backfilledIds.remove(bookId)
+    }
+
+    private suspend fun backfillRemoteCoverUrl(
+        bookId: String,
+        sourceId: String,
+        sourceBookUrl: String,
+    ): String? {
+        return runCatching {
+            val source = sources.bookSource(sourceId) ?: return null
+            val info = engine.bookInfo(source, sourceBookUrl)
+            val url = info.coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            if (url != null) {
+                books.updateCoverUrl(bookId, url)
+            }
+            url
+        }.getOrNull()
+    }
+
+    private fun downloadBytes(url: String, referer: String?): ByteArray? {
+        return runCatching {
+            val builder = Request.Builder()
+                .url(url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+                )
+            if (!referer.isNullOrBlank() && (referer.startsWith("http://") || referer.startsWith("https://"))) {
+                builder.header("Referer", referer)
+            }
+            http.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body ?: return null
+                val len = body.contentLength()
+                if (len > MAX_DOWNLOAD_BYTES) return null
+                val bytes = body.bytes()
+                if (bytes.size > MAX_DOWNLOAD_BYTES) return null
+                bytes
+            }
+        }.getOrNull()
+    }
+
+    private fun writeAtomically(target: File, bytes: ByteArray): Boolean = runCatching {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun bumpRevision(bookId: String) {
+        _revisions.update { current ->
+            current + (bookId to ((current[bookId] ?: 0L) + 1L))
+        }
+    }
+
+    private fun decodeSampledFile(file: File, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
+    private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun computeSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var sample = 1
+        val longest = maxOf(width, height)
+        while (longest / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private companion object {
+        const val MAX_COVER_PX = 480
+        const val MAX_CUSTOM_PX = 640
+        const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 // 5 MiB
+    }
+}

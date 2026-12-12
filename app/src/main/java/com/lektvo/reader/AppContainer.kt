@@ -58,6 +58,15 @@ class AppContainer(val appContext: Context) {
 
     val bookEngine: BookSourceEngine by lazy { BookSourceEngine(fetcher) }
 
+    val covers: com.lektvo.reader.data.CoverStore by lazy {
+        com.lektvo.reader.data.CoverStore(
+            files = files,
+            books = books,
+            sources = sources,
+            engine = bookEngine,
+        )
+    }
+
     val rss: RssRepository by lazy { RssRepository(database, fetcher) }
 
     val search: com.lektvo.reader.data.source.SourceSearchService by lazy {

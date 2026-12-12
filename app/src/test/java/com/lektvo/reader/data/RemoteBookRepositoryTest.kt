@@ -179,4 +179,28 @@ class RemoteBookRepositoryTest {
         assertTrue(files.chapterCacheFile("b4", "def").exists())
         assertEquals(3, repo.chapters("b4").size)
     }
+
+    @Test
+    fun applyTocUpdatesBookChapterCountAndTotals() = runTest {
+        seedSource()
+        repo.insertRemoteBook(remoteBook("b5").copy(chapterCount = 3, totalChars = 0), chapters("b5"))
+
+        val expanded = (0..5).map { index ->
+            Chapter(
+                bookId = "b5",
+                ordinal = index,
+                title = "第${index + 1}章",
+                byteStart = -1L,
+                byteLength = -1L,
+                charCount = if (index < 2) 500 else 0,
+                remoteUrl = "https://source.example/book/1/$index",
+            )
+        }
+        repo.applyToc("b5", expanded, characterHint = null, cachedChapters = 2)
+
+        val updated = repo.find("b5")!!
+        assertEquals(6, updated.chapterCount)
+        assertEquals(2, updated.cachedChapters)
+        assertEquals(3000, updated.totalChars)
+    }
 }

@@ -37,4 +37,25 @@ class DisplayTextTest {
         assertEquals("段落", display.text)
         assertTrue(display.sourceIndex.isNotEmpty())
     }
+
+    @Test
+    fun mappingDoesNotOverflowOnLongMultiParagraphChapter() {
+        val paragraphs = (1..100).map { "第${it}段正文内容测试。" }
+        val chapter = paragraphs.joinToString("\n")
+
+        val display = DisplayText.from(chapter, indentChars = 4)
+        assertEquals(display.text.length, display.sourceIndex.size)
+
+        // 映射应单调不减，且末尾段落仍准确映射回原章末尾，不会因数组越界归零
+        for (i in 1 until display.sourceIndex.size) {
+            assertTrue(
+                "index $i 出现倒退：${display.sourceIndex[i - 1]} -> ${display.sourceIndex[i]}",
+                display.sourceIndex[i] >= display.sourceIndex[i - 1],
+            )
+        }
+        val lastParagraphStart = chapter.lastIndexOf("第100段")
+        val lastDisplayStart = display.text.lastIndexOf("第100段")
+        assertEquals(lastParagraphStart, display.sourceOf(lastDisplayStart))
+        assertEquals(chapter.length - 1, display.sourceOf(display.text.length - 1))
+    }
 }

@@ -6,6 +6,7 @@ import com.lektvo.reader.domain.model.Book
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.source.BookSource
 import com.lektvo.reader.domain.source.SourceBook
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -59,27 +60,35 @@ class SourceSearchService(
         val hits = mutableListOf<SearchHit>()
         val failures = mutableListOf<SearchFailure>()
 
+        val seenKeys = mutableSetOf<String>()
+
         coroutineScope {
             selected.map { source ->
                 async {
-                    val outcome = runCatching { engine.search(source, keyword) }
-                    outcome.fold(
-                        onSuccess = { list ->
-                            hits += list.map {
-                                SearchHit(it, source.url, source.name, source.needsScript)
+                    try {
+                        val list = engine.search(source, keyword)
+                        synchronized(this@SourceSearchService) {
+                            list.forEach { book ->
+                                val key = "${source.url}|${book.bookUrl}"
+                                if (seenKeys.add(key)) {
+                                    hits += SearchHit(book, source.url, source.name, source.needsScript)
+                                }
                             }
-                        },
-                        onFailure = { error ->
+                            done++
+                            onProgress(done, total)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        synchronized(this@SourceSearchService) {
                             failures += SearchFailure(
                                 sourceId = source.url,
                                 sourceName = source.name,
                                 reason = FailureMessages.describe(error),
                             )
-                        },
-                    )
-                    synchronized(this@SourceSearchService) {
-                        done++
-                        onProgress(done, total)
+                            done++
+                            onProgress(done, total)
+                        }
                     }
                 }
             }.awaitAll()

@@ -116,7 +116,12 @@ object RuleParser {
         }
 
         // 列表规则里的 `@` 是**级联选择**而不是属性：`id.list@tag.dd@a` = `#list dd a`
-        val selector = cssChain(body.removePrefixIgnoringCase("@CSS:").removePrefix("@@"))
+        // `@CSS:` 前缀表示原生 Jsoup CSS，不做 Legado 缩写改写
+        val selector = if (body.startsWith("@CSS:", ignoreCase = true)) {
+            body.substring(5).trim()
+        } else {
+            cssChain(body.removePrefix("@@"))
+        }
 
         return ListRule(
             selector = selector.trim(),
@@ -134,9 +139,9 @@ object RuleParser {
             Term.Json(term.substringAfter(':').trim())
 
         term.startsWith("@CSS:", ignoreCase = true) ->
-            parseCss(term.substring(5).trim())
+            parseCss(term.substring(5).trim(), translateChain = false)
 
-        term.startsWith("@@") -> parseCss(term.substring(2))
+        term.startsWith("@@") -> parseCss(term.substring(2), translateChain = true)
 
         term.startsWith("//") -> Term.Unsupported(term, "XPath 选择器暂不支持")
 
@@ -166,13 +171,15 @@ object RuleParser {
             Term.Css("", Action.Attr(term))
     }
 
-    private fun parseCss(selectorAndAction: String): Term {
+    private fun parseCss(selectorAndAction: String, translateChain: Boolean = true): Term {
         if (!selectorAndAction.contains('@')) {
-            return Term.Css(cssChain(selectorAndAction), Action.Text)
+            val css = if (translateChain) cssChain(selectorAndAction) else selectorAndAction.trim()
+            return Term.Css(css, Action.Text)
         }
         val selector = selectorAndAction.substringBeforeLast('@').trim()
         val keyword = selectorAndAction.substringAfterLast('@').trim()
-        return Term.Css(cssChain(selector), Action.fromKeyword(keyword))
+        val css = if (translateChain) cssChain(selector) else selector
+        return Term.Css(css, Action.fromKeyword(keyword))
     }
 
     /**
@@ -184,7 +191,6 @@ object RuleParser {
     fun cssChain(raw: String): String {
         val text = raw.trim()
         if (text.isEmpty()) return ""
-        if (!text.contains('@')) return text
         return text.split('@')
             .map { it.trim() }
             .filter { it.isNotEmpty() }

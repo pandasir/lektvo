@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -27,6 +28,9 @@ interface SourceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(source: SourceEntity)
+
+    @Update
+    suspend fun update(source: SourceEntity)
 
     @Query("UPDATE source SET enabled = :enabled WHERE url = :url")
     suspend fun setEnabled(url: String, enabled: Boolean)
@@ -59,7 +63,8 @@ interface SourceDao {
             if (existing == null) {
                 upsert(entity)
             } else {
-                upsert(
+                // 使用 UPDATE 而非 INSERT OR REPLACE，避免触发 article.sourceId 的 ON DELETE CASCADE
+                update(
                     entity.copy(
                         enabled = existing.enabled,
                         customOrder = existing.customOrder,

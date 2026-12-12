@@ -128,18 +128,19 @@ class HttpFetcher(
 
         /** 共享 CookieJar：按域隔离，进程内有效（不做跨启动持久化，避免把登录态写盘）。 */
         fun cookieJar(): CookieJar = object : CookieJar {
-            private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+            private val store = ConcurrentHashMap<String, ConcurrentHashMap<String, Cookie>>()
 
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                val list = store.getOrPut(url.host) { mutableListOf() }
+                val hostMap = store.getOrPut(url.host) { ConcurrentHashMap() }
                 cookies.forEach { cookie ->
-                    list.removeAll { it.name == cookie.name }
-                    list += cookie
+                    hostMap[cookie.name] = cookie
                 }
             }
 
-            override fun loadForRequest(url: HttpUrl): List<Cookie> =
-                store[url.host].orEmpty().filter { it.expiresAt > System.currentTimeMillis() }
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val now = System.currentTimeMillis()
+                return store[url.host]?.values?.filter { it.expiresAt > now }.orEmpty()
+            }
         }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

@@ -126,7 +126,7 @@ class BookRepository(
             val estimatedTotal = knownChars + unknown * average
 
             bookDao.findById(bookId)?.let { existing ->
-                bookDao.insert(
+                bookDao.update(
                     existing.copy(
                         chapterCount = chapters.size,
                         totalChars = estimatedTotal,
@@ -170,7 +170,7 @@ class BookRepository(
             chapterDao.deleteByBook(bookId)
             chapterDao.insertAll(chapters.map { it.toEntity() })
             bookDao.findById(bookId)?.let { existing ->
-                bookDao.insert(
+                bookDao.update(
                     existing.copy(
                         totalChars = totalChars,
                         chapterCount = chapters.size,

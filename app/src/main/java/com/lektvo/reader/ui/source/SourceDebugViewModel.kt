@@ -10,12 +10,15 @@ import com.lektvo.reader.domain.source.ListRule
 import com.lektvo.reader.domain.source.RuleDefaults
 import com.lektvo.reader.domain.source.RuleParser
 import com.lektvo.reader.domain.source.UrlTools
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.jsonPrimitive
 import org.jsoup.Jsoup
 
 data class DebugRow(val field: String, val value: String, val elapsedMs: Long)
@@ -62,59 +65,87 @@ class SourceDebugViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val started = System.currentTimeMillis()
             try {
-                val source = container.sources.bookSource(current.sourceUrl)
-                    ?: throw IllegalStateException("找不到该源（可能已被删除）")
+                val bookSource = container.sources.bookSource(current.sourceUrl)
+                val rssSource = if (bookSource == null) container.sources.rssSource(current.sourceUrl) else null
+                if (bookSource == null && rssSource == null) {
+                    throw IllegalStateException("找不到该源（可能已被删除）")
+                }
 
+                val headerJson = bookSource?.headerJson ?: rssSource?.headerJson
                 val response = container.fetcher.fetch(
                     com.lektvo.reader.data.source.FetchRequest(
                         url = pageUrl,
-                        headers = parseHeaders(source.headerJson),
+                        headers = parseHeaders(headerJson),
                     ),
                 )
 
-                val document = Jsoup.parse(response.body, response.url)
-                val evaluator = HtmlEvaluator(document, rawBody = response.body)
+                val rows = withContext(Dispatchers.Default) {
+                    val document = Jsoup.parse(response.body, response.url)
+                    val evaluator = HtmlEvaluator(document, rawBody = response.body)
+                    val out = mutableListOf<DebugRow>()
 
-                val rows = mutableListOf<DebugRow>()
-                fun valueRule(field: String, raw: String?, default: com.lektvo.reader.domain.source.Action, isUrl: Boolean = false) {
-                    val t0 = System.currentTimeMillis()
-                    val rule = RuleParser.parseValue(raw, default)
-                    val text = if (!rule.isUsable) {
-                        "[不支持] " + (rule.unsupported?.reason ?: "规则无法解析")
-                    } else {
-                        val value = evaluator.evaluateValue(rule).trim()
-                        if (isUrl) UrlTools.absolute(response.url, value) else value
+                    fun valueRule(
+                        field: String,
+                        raw: String?,
+                        default: com.lektvo.reader.domain.source.Action,
+                        isUrl: Boolean = false,
+                    ) {
+                        val t0 = System.currentTimeMillis()
+                        if (raw.isNullOrBlank()) {
+                            out += DebugRow(field, "（未配置）", System.currentTimeMillis() - t0)
+                            return
+                        }
+                        val rule = RuleParser.parseValue(raw, default)
+                        val text = if (!rule.isUsable) {
+                            "[不支持] " + (rule.unsupported?.reason ?: "规则无法解析")
+                        } else {
+                            val value = evaluator.evaluateValue(rule).trim()
+                            if (isUrl && value.isNotEmpty()) UrlTools.absolute(response.url, value) else value
+                        }
+                        out += DebugRow(field, text.ifEmpty { "（空）" }, System.currentTimeMillis() - t0)
                     }
-                    rows += DebugRow(field, text.ifEmpty { "（空）" }, System.currentTimeMillis() - t0)
+
+                    fun listRuleRow(field: String, raw: String?, emptyHint: String = "") {
+                        val t0 = System.currentTimeMillis()
+                        if (raw.isNullOrBlank()) {
+                            out += DebugRow(field, "（未配置）", System.currentTimeMillis() - t0)
+                            return
+                        }
+                        val rule: ListRule = RuleParser.parseList(raw)
+                        val count = if (rule.isUsable) evaluator.evaluateList(rule).size else -1
+                        out += DebugRow(
+                            field,
+                            when {
+                                !rule.isUsable -> "[不支持] ${rule.unsupportedReason}"
+                                count == 0 && emptyHint.isNotEmpty() -> "0 项$emptyHint"
+                                else -> "$count 项"
+                            },
+                            System.currentTimeMillis() - t0,
+                        )
+                    }
+
+                    if (bookSource != null) {
+                        listRuleRow("搜索列表 bookList", bookSource.search.bookList, "（规则可能已失效）")
+                        valueRule("搜索书名 name", bookSource.search.name, RuleDefaults.TITLE)
+                        valueRule("搜索作者 author", bookSource.search.author, RuleDefaults.TITLE)
+                        valueRule("搜索书籍地址 bookUrl", bookSource.search.bookUrl, RuleDefaults.LINK, isUrl = true)
+                        valueRule("简介 intro", bookSource.bookInfo.intro ?: bookSource.search.intro, RuleDefaults.CONTENT)
+                        valueRule("目录地址 tocUrl", bookSource.bookInfo.tocUrl, RuleDefaults.LINK, isUrl = true)
+                        listRuleRow("目录列表 chapterList", bookSource.toc.chapterList)
+                        valueRule("目录章节名 chapterName", bookSource.toc.chapterName, RuleDefaults.TITLE)
+                        valueRule("正文 content", bookSource.content.content, RuleDefaults.CONTENT)
+                    } else if (rssSource != null) {
+                        listRuleRow("条目列表 ruleArticles", rssSource.ruleArticles, "（规则可能已失效）")
+                        valueRule("标题 ruleTitle", rssSource.ruleTitle, RuleDefaults.TITLE)
+                        valueRule("链接 ruleLink", rssSource.ruleLink, RuleDefaults.LINK, isUrl = true)
+                        valueRule("时间 rulePubDate", rssSource.rulePubDate, RuleDefaults.TITLE)
+                        valueRule("摘要 ruleDescription", rssSource.ruleDescription, RuleDefaults.CONTENT)
+                        valueRule("封面 ruleImage", rssSource.ruleImage, RuleDefaults.LINK, isUrl = true)
+                        valueRule("下一页 ruleNextPage", rssSource.ruleNextPage, RuleDefaults.LINK, isUrl = true)
+                        valueRule("正文 ruleContent", rssSource.ruleContent, RuleDefaults.CONTENT)
+                    }
+                    out
                 }
-
-                val listRule: ListRule = RuleParser.parseList(source.search.bookList)
-                val t0 = System.currentTimeMillis()
-                val count = if (listRule.isUsable) evaluator.evaluateList(listRule).size else -1
-                rows += DebugRow(
-                    "搜索列表 bookList",
-                    when {
-                        !listRule.isUsable -> "[不支持] ${listRule.unsupportedReason}"
-                        else -> "$count 项" + if (count == 0) "（规则可能已失效）" else ""
-                    },
-                    System.currentTimeMillis() - t0,
-                )
-                valueRule("搜索书名 name", source.search.name, RuleDefaults.TITLE)
-                valueRule("搜索作者 author", source.search.author, RuleDefaults.TITLE)
-                valueRule("搜索书籍地址 bookUrl", source.search.bookUrl, RuleDefaults.LINK, isUrl = true)
-                valueRule("简介 intro", source.bookInfo.intro ?: source.search.intro, RuleDefaults.CONTENT)
-                valueRule("目录地址 tocUrl", source.bookInfo.tocUrl, RuleDefaults.LINK, isUrl = true)
-
-                val tocRule = RuleParser.parseList(source.toc.chapterList)
-                val t1 = System.currentTimeMillis()
-                val tocCount = if (tocRule.isUsable) evaluator.evaluateList(tocRule).size else -1
-                rows += DebugRow(
-                    "目录列表 chapterList",
-                    if (!tocRule.isUsable) "[不支持] ${tocRule.unsupportedReason}" else "$tocCount 项",
-                    System.currentTimeMillis() - t1,
-                )
-                valueRule("目录章节名 chapterName", source.toc.chapterName, RuleDefaults.TITLE)
-                valueRule("正文 content", source.content.content, RuleDefaults.CONTENT)
 
                 _state.update {
                     it.copy(
@@ -125,6 +156,8 @@ class SourceDebugViewModel(private val container: AppContainer) : ViewModel() {
                         finalUrl = response.url,
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Throwable) {
                 _state.update {
                     it.copy(

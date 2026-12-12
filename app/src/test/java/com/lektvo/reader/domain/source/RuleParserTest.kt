@@ -99,6 +99,9 @@ class RuleParserTest {
         assertEquals("#list dd a", RuleParser.parseList("#list dd@a").selector)
         assertEquals("#list dd a", RuleParser.parseList("id.list@tag.dd@a").selector)
         assertEquals(".catalog li a", RuleParser.parseList("class.catalog@li@tag.a").selector)
+        assertEquals(".bookbox", RuleParser.parseList("class.bookbox").selector)
+        assertEquals("#content", RuleParser.parseList("id.content").selector)
+        assertEquals(Term.Css(".title", Action.Text), RuleParser.parseValue("class.title@text").groups.single().single())
         assertEquals("id.content", RuleParser.parseList("@CSS:id.content").selector)
         assertTrue(RuleParser.parseList("div.item").isUsable)
     }

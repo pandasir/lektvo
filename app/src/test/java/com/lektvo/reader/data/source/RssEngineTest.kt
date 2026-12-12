@@ -105,6 +105,8 @@ class RssEngineTest {
         assertEquals(3, page.articles.size)
         assertEquals("书源更新：全量同步完成", page.articles[0].title)
         assertTrue("链接应补全为绝对地址", page.articles[0].url.startsWith("http"))
+        assertNull("未配置摘要规则时应为 null", page.articles[0].summary)
+        assertNull("未配置图片规则时应为 null", page.articles[0].imageUrl)
         assertEquals(server.url("/page/2").toString(), page.nextUrl)
     }
 
@@ -140,5 +142,14 @@ class RssEngineTest {
     fun contentIsNullWhenRuleMissing() = runTest {
         route(article = true)
         assertNull("没有正文规则时调用方应用内置网页打开", engine().content(source(contentRule = null), server.url("/post/1").toString()))
+    }
+
+    @Test
+    fun emptyNextPageRuleResultReturnsNullInsteadOfSelfLoop() = runTest {
+        route()
+        val lastPageSource = source().copy(ruleNextPage = "a.no-such-next@href")
+        val page = engine().articles(lastPageSource, server.url("/").toString())
+        assertEquals(3, page.articles.size)
+        assertNull("末页找不到下一页链接时 nextUrl 必须为 null", page.nextUrl)
     }
 }

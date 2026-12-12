@@ -61,24 +61,23 @@ class RssEngine(private val fetcher: HttpFetcher) {
 
         val titleRule = RuleParser.parseValue(source.ruleTitle, RuleDefaults.TITLE)
         val linkRule = RuleParser.parseValue(source.ruleLink, RuleDefaults.LINK)
-        val dateRule = RuleParser.parseValue(source.rulePubDate, RuleDefaults.TITLE)
-        val descRule = RuleParser.parseValue(source.ruleDescription, RuleDefaults.CONTENT)
-        val imageRule = RuleParser.parseValue(source.ruleImage, RuleDefaults.LINK)
+        val dateRule = source.rulePubDate?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.TITLE) }
+        val descRule = source.ruleDescription?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.CONTENT) }
+        val imageRule = source.ruleImage?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.LINK) }
 
         val items = evaluator.evaluateList(listRule).mapNotNull { element ->
             val title = evaluator.evaluateValue(titleRule, element).trim()
-            val link = UrlTools.absolute(response.url, evaluator.evaluateValue(linkRule, element).trim())
+            val rawLink = evaluator.evaluateValue(linkRule, element).trim()
+            val link = if (rawLink.isEmpty()) "" else UrlTools.absolute(response.url, rawLink)
             if (title.isEmpty() || link.isEmpty()) return@mapNotNull null
+            val rawImage = imageRule?.let { evaluator.evaluateValue(it, element).trim() }.orEmpty()
             Article(
                 sourceId = source.url,
                 url = link,
                 title = title,
-                publishedAt = parseDate(evaluator.evaluateValue(dateRule, element).trim()),
-                summary = evaluator.evaluateValue(descRule, element).trim().ifEmpty { null },
-                imageUrl = UrlTools.absolute(
-                    response.url,
-                    evaluator.evaluateValue(imageRule, element).trim(),
-                ).ifEmpty { null },
+                publishedAt = dateRule?.let { parseDate(evaluator.evaluateValue(it, element).trim()) },
+                summary = descRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
+                imageUrl = rawImage.takeIf { it.isNotEmpty() }?.let { UrlTools.absolute(response.url, it).ifEmpty { null } },
                 readAt = null,
                 fetchedAt = System.currentTimeMillis(),
             )
@@ -89,8 +88,9 @@ class RssEngine(private val fetcher: HttpFetcher) {
             ?.let { RuleParser.parseValue(it, RuleDefaults.LINK) }
             // 下一页链接通常在列表容器之外，必须在整页作用域里取
             ?.let { evaluator.evaluateValue(it).trim() }
+            ?.takeIf { it.isNotEmpty() }
             ?.let { UrlTools.absolute(response.url, it) }
-            ?.takeIf { it.startsWith("http") }
+            ?.takeIf { it.startsWith("http") && it != response.url }
 
         return RssPage(items, nextUrl)
     }

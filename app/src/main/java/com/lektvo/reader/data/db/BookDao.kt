@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -20,6 +21,9 @@ interface BookDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(book: BookEntity): Long
+
+    @Update
+    suspend fun update(book: BookEntity)
 
     @Query("UPDATE book SET title = :title, author = :author WHERE id = :id")
     suspend fun updateMeta(id: String, title: String, author: String?)

@@ -158,9 +158,11 @@ class HtmlEvaluatorTest {
             "第三章 客人",
             evaluator.evaluateValue(RuleParser.parseValue("#list dd.-1@text")),
         )
+        // 排除写法：跳过第 0 个，保留其余两章
+        assertEquals(2, evaluator.evaluateList(RuleParser.parseList("#list dd!0")).size)
         // 区间写法：前两个结果项（换到搜索结果页）
         val searchPage = evaluator("search.html")
-        assertEquals(2, searchPage.evaluateList(RuleParser.parseList("div.result-item!0:1")).size)
+        assertEquals(2, searchPage.evaluateList(RuleParser.parseList("div.result-item.0:1")).size)
     }
 
     @Test

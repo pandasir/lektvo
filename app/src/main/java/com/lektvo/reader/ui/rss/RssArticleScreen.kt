@@ -1,6 +1,7 @@
 package com.lektvo.reader.ui.rss
 
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
@@ -78,9 +79,23 @@ fun RssArticleScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         settings.javaScriptEnabled = false
-                        webViewClient = WebViewClient()
-                        loadUrl(state.url)
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest,
+                            ): Boolean = !isSafeHttpUrl(request.url?.toString())
+                        }
+                        if (isSafeHttpUrl(state.url)) {
+                            loadUrl(state.url)
+                        }
                     }
+                },
+                onRelease = { webView ->
+                    webView.stopLoading()
+                    webView.loadUrl("about:blank")
+                    webView.destroy()
                 },
             )
 
@@ -103,3 +118,6 @@ fun RssArticleScreen(
         }
     }
 }
+
+private fun isSafeHttpUrl(url: String?): Boolean =
+    url != null && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))

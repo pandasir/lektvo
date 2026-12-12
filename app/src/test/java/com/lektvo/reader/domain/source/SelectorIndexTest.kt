@@ -20,11 +20,13 @@ class SelectorIndexTest {
     fun singleIndex() {
         val (css, index) = spec("a.1")
         assertEquals("a", css)
-        assertEquals(SelectorPlan.IndexSpec(1, null, 1), index)
+        assertEquals(SelectorPlan.IndexSpec(1, null, 1, exclude = false), index)
+        assertEquals(listOf("b"), SelectorPlan(css, index).apply(listOf("a", "b", "c")))
 
         val (css2, index2) = spec("li!0")
         assertEquals("li", css2)
-        assertEquals(0, index2!!.start)
+        assertEquals(SelectorPlan.IndexSpec(0, null, 1, exclude = true), index2)
+        assertEquals(listOf("b", "c"), SelectorPlan(css2, index2).apply(listOf("a", "b", "c")))
     }
 
     @Test
@@ -33,18 +35,25 @@ class SelectorIndexTest {
         assertEquals("td", css)
         assertEquals(-1, index!!.start)
         assertEquals(listOf("c"), SelectorPlan(css, index).apply(listOf("a", "b", "c")))
+
+        val (cssEx, indexEx) = spec("td!-1")
+        assertEquals(listOf("a", "b"), SelectorPlan(cssEx, indexEx).apply(listOf("a", "b", "c")))
     }
 
     @Test
     fun rangeWithInclusiveEnd() {
-        val (css, index) = spec("p!0:-1")
+        val (css, index) = spec("p.0:-1")
         assertEquals("p", css)
         assertEquals(listOf("a", "b", "c"), SelectorPlan(css, index).apply(listOf("a", "b", "c")))
+
+        val (cssEx, indexEx) = spec("p!0:1")
+        assertEquals("p", cssEx)
+        assertEquals(listOf("c"), SelectorPlan(cssEx, indexEx).apply(listOf("a", "b", "c")))
     }
 
     @Test
     fun rangeWithStep() {
-        val (css, index) = spec("li!0:4:2")
+        val (css, index) = spec("li.0:4:2")
         assertEquals("li", css)
         assertEquals(listOf("0", "2", "4"), SelectorPlan(css, index).apply(listOf("0", "1", "2", "3", "4")))
     }

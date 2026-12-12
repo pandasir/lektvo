@@ -49,15 +49,25 @@ data class ReaderUiState(
     val pageCount: Int get() = paginated?.pageCount ?: 0
     val progressPercent: Float
         get() {
+            if (paginated == null) return 0f
             val total = book?.totalChars ?: 0
-            if (total <= 0 || paginated == null) return 0f
-            val before = chapters.take(chapterIndex).sumOf { it.charCount }
-            val within = if (settings.flipMode == FlipMode.SCROLL) {
-                scrollSourceOffset
-            } else {
-                paginated.pages.getOrNull(pageIndex)?.startSource ?: 0
+            if (total > 0) {
+                val before = chapters.take(chapterIndex).sumOf { it.charCount }
+                val within = if (settings.flipMode == FlipMode.SCROLL) {
+                    scrollSourceOffset
+                } else {
+                    paginated.pages.getOrNull(pageIndex)?.startSource ?: 0
+                }
+                return ((before + within).toFloat() / total).coerceIn(0f, 1f)
             }
-            return ((before + within).toFloat() / total).coerceIn(0f, 1f)
+            if (chapters.isEmpty()) return 0f
+            val inChapter = if (settings.flipMode == FlipMode.SCROLL) {
+                val chapterLen = (paginated.displayText.sourceIndex.lastOrNull() ?: 0).coerceAtLeast(1)
+                (scrollSourceOffset.toFloat() / chapterLen).coerceIn(0f, 1f)
+            } else {
+                (pageIndex.toFloat() / paginated.pageCount.coerceAtLeast(1)).coerceIn(0f, 1f)
+            }
+            return ((chapterIndex + inChapter) / chapters.size.toFloat()).coerceIn(0f, 1f)
         }
 
     val canGoPrev: Boolean get() = chapterIndex > 0 || pageIndex > 0
@@ -256,17 +266,28 @@ class ReaderViewModel(
 
     private fun publish(index: Int, chapter: Chapter, paginated: Paginated, targetSourceOffset: Int) {
         pendingSourceOffset = null
+        val goToLastPage = targetSourceOffset == LAST_PAGE_OFFSET
+        val resolvedPageIndex = if (goToLastPage) {
+            (paginated.pageCount - 1).coerceAtLeast(0)
+        } else {
+            PageBreaker.pageOf(
+                paginated.pages,
+                paginated.displayText.displayOf(targetSourceOffset),
+            )
+        }
+        val resolvedScrollOffset = if (goToLastPage) {
+            paginated.pages.lastOrNull()?.startSource ?: 0
+        } else {
+            targetSourceOffset
+        }
         _state.update {
             it.copy(
                 chapterIndex = index,
                 chapterTitle = chapter.title,
                 paginated = paginated,
-                pageIndex = PageBreaker.pageOf(
-                    paginated.pages,
-                    paginated.displayText.displayOf(targetSourceOffset),
-                ),
+                pageIndex = resolvedPageIndex,
                 // 滚动模式靠它恢复位置；不写的话重新进入会停在章首
-                scrollSourceOffset = targetSourceOffset,
+                scrollSourceOffset = resolvedScrollOffset,
                 loading = false,
                 chapterError = null,
             )
@@ -349,9 +370,7 @@ class ReaderViewModel(
                 true
             }
             current.chapterIndex > 0 -> {
-                val previous = current.chapters.getOrNull(current.chapterIndex - 1)
-                val previousChars = previous?.charCount ?: 0
-                loadChapter(current.chapterIndex - 1, (previousChars - 1).coerceAtLeast(0))
+                loadChapter(current.chapterIndex - 1, LAST_PAGE_OFFSET)
                 true
             }
             else -> {
@@ -472,3 +491,4 @@ private fun ReaderUiState.currentSourceOffset(): Int =
 
 private const val LARGE_CHAPTER_CHARS = 20_000
 private const val PREFIX_CHARS = 8_000
+private const val LAST_PAGE_OFFSET = Int.MAX_VALUE

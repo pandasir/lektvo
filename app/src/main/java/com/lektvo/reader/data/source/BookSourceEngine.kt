@@ -53,16 +53,22 @@ class BookSourceEngine(
 
     suspend fun search(source: BookSource, key: String, page: Int = 1): List<SourceBook> {
         val searchUrl = source.searchUrl ?: throw SourceFailure.MissingRule("搜索地址")
-        val expanded = TemplateExpander.expand(searchUrl, templateVars(source, key, page))
-        val endpoint = parseEndpoint(expanded)
+        val vars = templateVars(source, key, page)
+        // 先拆分地址与 POST 配置 JSON，再各自展开模板，避免关键词里的引号/反斜杠破坏配置 JSON
+        val endpoint = parseEndpoint(searchUrl)
+        val expandedUrl = TemplateExpander.expand(endpoint.url, vars, encodeUrl = true)
         // 源里大量把搜索地址写成相对路径（`/search?q=`），必须基于源地址补全
-        val targetUrl = UrlTools.absolute(source.url, endpoint.url)
+        val targetUrl = UrlTools.absolute(source.url, expandedUrl)
+        val expandedBody = endpoint.body?.let { body ->
+            val isJsonBody = body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
+            TemplateExpander.expand(body, vars, encodeUrl = !isJsonBody)
+        }
 
         val response = fetcher.fetch(
             FetchRequest(
                 url = targetUrl,
                 method = endpoint.method,
-                body = endpoint.body?.let { TemplateExpander.expand(it, templateVars(source, key, page), encodeUrl = false) },
+                body = expandedBody,
                 headers = headers(source),
             ),
         )
@@ -75,11 +81,11 @@ class BookSourceEngine(
 
         val nameRule = RuleParser.parseValue(source.search.name, RuleDefaults.TITLE)
         val urlRule = RuleParser.parseValue(source.search.bookUrl, RuleDefaults.LINK)
-        val authorRule = RuleParser.parseValue(source.search.author, RuleDefaults.TITLE)
-        val coverRule = RuleParser.parseValue(source.search.coverUrl, RuleDefaults.LINK)
-        val introRule = RuleParser.parseValue(source.search.intro, RuleDefaults.CONTENT)
-        val kindRule = RuleParser.parseValue(source.search.kind, RuleDefaults.TITLE)
-        val lastRule = RuleParser.parseValue(source.search.lastChapter, RuleDefaults.TITLE)
+        val authorRule = parseOptionalValue(source.search.author, RuleDefaults.TITLE)
+        val coverRule = parseOptionalValue(source.search.coverUrl, RuleDefaults.LINK)
+        val introRule = parseOptionalValue(source.search.intro, RuleDefaults.CONTENT)
+        val kindRule = parseOptionalValue(source.search.kind, RuleDefaults.TITLE)
+        val lastRule = parseOptionalValue(source.search.lastChapter, RuleDefaults.TITLE)
 
         return items.mapNotNull { element ->
             val name = evaluator.evaluateValue(nameRule, element).trim()
@@ -88,12 +94,12 @@ class BookSourceEngine(
             SourceBook(
                 sourceUrl = source.url,
                 name = name,
-                author = evaluator.evaluateValue(authorRule, element).trim().ifEmpty { null },
+                author = authorRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
                 bookUrl = bookUrl,
-                coverUrl = absolute(evaluator.evaluateValue(coverRule, element).trim(), response.url).ifEmpty { null },
-                intro = evaluator.evaluateValue(introRule, element).trim().ifEmpty { null },
-                kind = evaluator.evaluateValue(kindRule, element).trim().ifEmpty { null },
-                lastChapter = evaluator.evaluateValue(lastRule, element).trim().ifEmpty { null },
+                coverUrl = coverRule?.let { absolute(evaluator.evaluateValue(it, element).trim(), response.url).ifEmpty { null } },
+                intro = introRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
+                kind = kindRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
+                lastChapter = lastRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
             )
         }
     }
@@ -102,8 +108,10 @@ class BookSourceEngine(
         val response = fetcher.fetch(FetchRequest(bookUrl, headers = headers(source)))
         val evaluator = HtmlEvaluator(Jsoup.parse(response.body, response.url), variables = emptyMap(), rawBody = response.body)
 
-        fun read(raw: String?, default: Action): String =
-            evaluator.evaluateValue(RuleParser.parseValue(raw, default)).trim()
+        fun read(raw: String?, default: Action): String {
+            if (raw.isNullOrBlank()) return ""
+            return evaluator.evaluateValue(RuleParser.parseValue(raw, default)).trim()
+        }
 
         val name = read(source.bookInfo.name ?: source.search.name, RuleDefaults.TITLE)
         return SourceBook(
@@ -124,20 +132,23 @@ class BookSourceEngine(
         val infoDoc = Jsoup.parse(infoResponse.body, infoResponse.url)
         val infoEvaluator = HtmlEvaluator(infoDoc, rawBody = infoResponse.body)
 
-        val tocUrlRule = RuleParser.parseValue(source.bookInfo.tocUrl, RuleDefaults.LINK)
-        val tocUrl = infoEvaluator.evaluateValue(tocUrlRule).trim()
-            .let { absolute(it, infoResponse.url) }
-            .ifEmpty { infoResponse.url }
+        val tocUrl = parseOptionalValue(source.bookInfo.tocUrl, RuleDefaults.LINK)
+            ?.let { infoEvaluator.evaluateValue(it).trim() }
+            ?.let { absolute(it, infoResponse.url) }
+            ?.ifEmpty { null }
+            ?: infoResponse.url
 
         val rules = source.toc
         val listRule = RuleParser.parseList(rules.chapterList)
         if (!listRule.isUsable) throw SourceFailure.NoMatch("目录列表")
 
         val chapters = mutableListOf<SourceChapter>()
+        val visited = mutableSetOf<String>()
         var nextUrl: String? = tocUrl
         var page = 0
-        while (nextUrl != null && page < maxPages) {
+        while (nextUrl != null && page < maxPages && visited.add(nextUrl)) {
             val response = fetcher.fetch(FetchRequest(nextUrl, headers = headers(source)))
+            visited.add(response.url)
             val evaluator = HtmlEvaluator(Jsoup.parse(response.body, response.url), rawBody = response.body)
             val elements = evaluator.evaluateList(listRule)
             if (elements.isEmpty()) {
@@ -145,7 +156,7 @@ class BookSourceEngine(
                 break
             }
             appendChapters(source, rules, evaluator, elements, response.url, chapters)
-            nextUrl = nextPage(rules, elements, evaluator, response.url)
+            nextUrl = nextPage(rules, evaluator, response.url)
             page++
         }
 
@@ -158,10 +169,12 @@ class BookSourceEngine(
         if (!contentRule.isUsable) throw SourceFailure.MissingRule("正文")
 
         val builder = StringBuilder()
+        val visited = mutableSetOf<String>()
         var nextUrl: String? = chapterUrl
         var page = 0
-        while (nextUrl != null && page < maxPages) {
+        while (nextUrl != null && page < maxPages && visited.add(nextUrl)) {
             val response = fetcher.fetch(FetchRequest(nextUrl, headers = headers(source)))
+            visited.add(response.url)
             val document = Jsoup.parse(response.body, response.url)
             val evaluator = HtmlEvaluator(document, rawBody = response.body)
             val raw = evaluator.evaluateValue(contentRule)
@@ -169,7 +182,7 @@ class BookSourceEngine(
                 if (builder.isNotEmpty()) builder.append('\n')
                 builder.append(raw)
             }
-            nextUrl = if (page == 0) continueUrl(source, document, evaluator, response.url) else null
+            nextUrl = continueUrl(source, document, evaluator, response.url)
             page++
         }
 
@@ -188,14 +201,14 @@ class BookSourceEngine(
     ) {
         val nameRule = RuleParser.parseValue(rules.chapterName, RuleDefaults.TITLE)
         val urlRule = RuleParser.parseValue(rules.chapterUrl, RuleDefaults.LINK)
-        val vipRule = RuleParser.parseValue(rules.isVip, RuleDefaults.TITLE)
+        val vipRule = parseOptionalValue(rules.isVip, RuleDefaults.TITLE)
 
         for (element in elements) {
             val title = evaluator.evaluateValue(nameRule, element).trim()
             val url = absolute(evaluator.evaluateValue(urlRule, element).trim(), baseUrl)
             if (title.isEmpty() || url.isEmpty()) continue
             if (into.any { it.url == url }) continue
-            val vip = evaluator.evaluateValue(vipRule, element).trim()
+            val vip = vipRule?.let { evaluator.evaluateValue(it, element).trim() }.orEmpty()
             into += SourceChapter(
                 order = into.size,
                 title = title,
@@ -205,11 +218,14 @@ class BookSourceEngine(
         }
     }
 
-    private fun nextPage(rules: TocRules, elements: List<Element>, evaluator: HtmlEvaluator, baseUrl: String): String? {
+    private fun parseOptionalValue(raw: String?, default: Action): ValueRule? =
+        raw?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, default) }
+
+    private fun nextPage(rules: TocRules, evaluator: HtmlEvaluator, baseUrl: String): String? {
         if (rules.nextTocUrl.isNullOrBlank()) return null
         val rule: ValueRule = RuleParser.parseValue(rules.nextTocUrl, RuleDefaults.LINK)
-        val scope = elements.lastOrNull()
-        val value = evaluator.evaluateValue(rule, scope).trim()
+        // 下一页链接通常在章节列表之外，必须在整页作用域求值
+        val value = evaluator.evaluateValue(rule).trim()
         return absolute(value, baseUrl).ifEmpty { null }
     }
 

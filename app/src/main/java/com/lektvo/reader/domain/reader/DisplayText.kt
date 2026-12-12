@@ -38,11 +38,19 @@ class DisplayText(
             indentFirstParagraph: Boolean = true,
         ): DisplayText {
             val normalized = chapterText.replace("\r\n", "\n").replace('\r', '\n')
-            val builder = StringBuilder(normalized.length + 64)
-            val mapping = IntArray(normalized.length + 64)
-            var mapSize = 0
-
             val lines = normalized.split('\n')
+            val effectiveIndent = indentChars.coerceIn(0, 4)
+            val initialCapacity = normalized.length + lines.size * (effectiveIndent + 1) + 16
+            val builder = StringBuilder(initialCapacity)
+            var mapping = IntArray(initialCapacity)
+            var mapSize = 0
+            fun appendMapping(sourceOffset: Int) {
+                if (mapSize == mapping.size) {
+                    mapping = mapping.copyOf(mapping.size * 2)
+                }
+                mapping[mapSize++] = sourceOffset
+            }
+
             var sourceCursor = 0
             // 记录每行在原章中的起始下标
             val lineStarts = IntArray(lines.size)
@@ -62,21 +70,17 @@ class DisplayText(
 
                 if (wroteAny) {
                     builder.append('\n')
-                    if (mapSize == mapping.size) Unit
-                    if (mapSize < mapping.size) mapping[mapSize] = contentStart
-                    mapSize++
+                    appendMapping(contentStart)
                 }
                 if (wroteAny || indentFirstParagraph) {
-                    repeat(indentChars.coerceIn(0, 4)) {
+                    repeat(effectiveIndent) {
                         builder.append(INDENT_CHAR)
-                        if (mapSize < mapping.size) mapping[mapSize] = contentStart
-                        mapSize++
+                        appendMapping(contentStart)
                     }
                 }
                 trimmed.forEachIndexed { offset, ch ->
                     builder.append(ch)
-                    if (mapSize < mapping.size) mapping[mapSize] = contentStart + offset
-                    mapSize++
+                    appendMapping(contentStart + offset)
                 }
                 wroteAny = true
             }

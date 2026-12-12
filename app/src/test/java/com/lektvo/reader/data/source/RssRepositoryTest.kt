@@ -181,4 +181,39 @@ class RssRepositoryTest {
         assertTrue(repo.observe(source.url).first().isEmpty())
         assertNotNull("清空文章不应删除源本身", db.sourceDao().find(source.url))
     }
+
+    @Test
+    fun reimportingSourcePreservesArticlesAndReadState() = runTest {
+        route()
+        val source = source()
+        seedSourceRow(source.url)
+        repo.refresh(source, server.url("/").toString())
+        val article = repo.observe(source.url).first().first()
+        repo.markRead(source.url, article.url)
+
+        // 重新导入同地址订阅源，不能触发外键级联删除已抓取文章和已读状态
+        db.sourceDao().upsertPreservingUserState(
+            listOf(
+                com.lektvo.reader.data.db.SourceEntity(
+                    url = source.url,
+                    kind = "RSS",
+                    name = "更新后的名称",
+                    groupName = "新分组",
+                    enabled = false,
+                    needsScript = false,
+                    ruleJson = "{\"updated\":true}",
+                    lastImportedAt = 2L,
+                ),
+            ),
+        )
+
+        val articles = repo.observe(source.url).first()
+        assertEquals(3, articles.size)
+        val after = articles.first { it.url == article.url }
+        assertTrue("重导源不能清空已读状态", after.read)
+        assertNotNull(after.readAt)
+        val updatedSource = db.sourceDao().find(source.url)!!
+        assertEquals("更新后的名称", updatedSource.name)
+        assertTrue("重导源应保留原启用状态", updatedSource.enabled)
+    }
 }

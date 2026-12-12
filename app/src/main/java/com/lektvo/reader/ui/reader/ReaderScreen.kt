@@ -654,13 +654,13 @@ private fun ScrollReader(
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var restoredFor by remember { mutableIntStateOf(-1) }
+    var restoredFor by remember { mutableStateOf<Paginated?>(null) }
     // 恢复到章末时不能立刻跳下一章（否则在章末退出再进来会直接跳章）：
     // 只有「从非末尾滚到末尾」才允许触发。
     var wasAtBottom by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.chapterIndex, paginated) {
-        if (restoredFor != state.chapterIndex) {
+        if (restoredFor !== paginated) {
             val target = if (state.scrollSourceOffset <= 0) {
                 // 章首：保留顶部留白
                 0
@@ -670,13 +670,14 @@ private fun ScrollReader(
                 (paginated.layout.getLineTop(line).toFloat() + paginated.verticalPaddingPx).toInt()
             }
             scrollState.scrollTo(target)
-            restoredFor = state.chapterIndex
+            restoredFor = paginated
             wasAtBottom = scrollState.maxValue > 0 &&
                 scrollState.value >= scrollState.maxValue - 4
         }
     }
 
     LaunchedEffect(scrollState.value, paginated) {
+        if (restoredFor !== paginated) return@LaunchedEffect
         val offsetPx = (scrollState.value - paginated.verticalPaddingPx).coerceAtLeast(0f)
         val line = paginated.layout.getLineForVertical(offsetPx.toInt())
         val charIndex = paginated.layout.getLineStart(line)

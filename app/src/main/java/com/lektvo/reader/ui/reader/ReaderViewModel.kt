@@ -295,7 +295,8 @@ class ReaderViewModel(
             )
         }
         val resolvedScrollOffset = if (goToLastPage) {
-            paginated.pages.lastOrNull()?.startSource ?: 0
+            // 用正文末尾后的偏移定位到滚动区域底部，首屏绘制后会换成实际可见位置。
+            paginated.displayText.sourceOf(paginated.displayText.text.length) + 1
         } else {
             targetSourceOffset
         }

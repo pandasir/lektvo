@@ -80,6 +80,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -88,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +101,9 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -106,6 +111,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -126,6 +132,7 @@ import com.lektvo.reader.ui.common.theme.Motion
 import com.lektvo.reader.ui.common.theme.Spacing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -215,7 +222,6 @@ fun ReaderScreen(
 
     val flip: (Boolean) -> Unit = flip@{ forward ->
         if (state.settings.flipMode == FlipMode.SCROLL) {
-            // 滚动模式：左右点击只按一屏滚动，翻章交给「滚到底」的回调
             scrollFlip.value?.invoke(forward)
             return@flip
         }
@@ -317,6 +323,7 @@ fun ReaderScreen(
                             state = state,
                             paginated = paginated,
                             scrollFlip = scrollFlip,
+                            onPastStart = { viewModel.prevPage() },
                             onNearEnd = { viewModel.nextPage() },
                             onScrollTo = viewModel::onScrollTo,
                         )
@@ -663,35 +670,57 @@ private fun ScrollReader(
     state: ReaderUiState,
     paginated: Paginated,
     scrollFlip: MutableState<((Boolean) -> Unit)?>,
+    onPastStart: () -> Unit,
     onNearEnd: () -> Unit,
     onScrollTo: (Int) -> Unit,
 ) {
-    val scrollState = rememberScrollState()
+    val scrollState = key(state.chapterIndex) { rememberScrollState() }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var restoredFor by remember { mutableStateOf<Paginated?>(null) }
     // 恢复到章末时不能立刻跳下一章（否则在章末退出再进来会直接跳章）：
     // 只有「从非末尾滚到末尾」才允许触发。
     var wasAtBottom by remember { mutableStateOf(false) }
+    val currentOnPastStart by rememberUpdatedState(onPastStart)
+    val chapterStartScroll = remember(scrollState, paginated) {
+        object : NestedScrollConnection {
+            private var draggedPastStart = false
 
-    LaunchedEffect(state.chapterIndex, paginated) {
-        if (restoredFor !== paginated) {
-            val target = if (state.scrollSourceOffset <= 0) {
-                // 章首：保留顶部留白
-                0
-            } else {
-                val displayIndex = paginated.displayText.displayOf(state.scrollSourceOffset)
-                val line = paginated.layout.getLineForOffset(displayIndex)
-                (paginated.layout.getLineTop(line).toFloat() + paginated.verticalPaddingPx).toInt()
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && restoredFor === paginated) {
+                    draggedPastStart = available.y > 0f && !scrollState.canScrollBackward
+                }
+                return Offset.Zero
             }
-            scrollState.scrollTo(target)
-            restoredFor = paginated
-            wasAtBottom = scrollState.maxValue > 0 &&
-                scrollState.value >= scrollState.maxValue - 4
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!draggedPastStart) return Velocity.Zero
+                draggedPastStart = false
+                currentOnPastStart()
+                return Velocity(0f, available.y)
+            }
         }
     }
 
-    LaunchedEffect(scrollState.value, paginated) {
+    LaunchedEffect(state.chapterIndex, paginated) {
+        if (restoredFor !== paginated) {
+            val maxScroll = snapshotFlow { scrollState.maxValue }.first { it != Int.MAX_VALUE }
+            val target = when {
+                state.scrollSourceOffset <= 0 -> 0
+                state.scrollSourceOffset > paginated.displayText.sourceOf(paginated.displayText.text.length) -> maxScroll
+                else -> {
+                    val displayIndex = paginated.displayText.displayOf(state.scrollSourceOffset)
+                    val line = paginated.layout.getLineForOffset(displayIndex)
+                    (paginated.layout.getLineTop(line).toFloat() + paginated.verticalPaddingPx).toInt()
+                }
+            }
+            scrollState.scrollTo(target)
+            wasAtBottom = maxScroll > 0 && scrollState.value >= maxScroll - 4
+            restoredFor = paginated
+        }
+    }
+
+    LaunchedEffect(scrollState.value, paginated, restoredFor) {
         if (restoredFor !== paginated) return@LaunchedEffect
         val offsetPx = (scrollState.value - paginated.verticalPaddingPx).coerceAtLeast(0f)
         val line = paginated.layout.getLineForVertical(offsetPx.toInt())
@@ -699,7 +728,8 @@ private fun ScrollReader(
         onScrollTo(paginated.displayText.sourceOf(charIndex))
     }
 
-    LaunchedEffect(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) {
+    LaunchedEffect(paginated, restoredFor, scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) {
+        if (restoredFor !== paginated) return@LaunchedEffect
         val atBottom = scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue - 4
         if (!atBottom) {
             wasAtBottom = false
@@ -709,16 +739,16 @@ private fun ScrollReader(
         }
     }
 
-    // 滚动模式下左右点击 / 音量键：按一屏滚动，不翻章（翻章交给滚到底的回调）
+    // 左右点击 / 音量键按屏滚动，已在章界时翻章。
     DisposableEffect(paginated, scrollState) {
         scrollFlip.value = { forward ->
             scope.launch {
+                if (restoredFor !== paginated) return@launch
                 val step = paginated.pageHeight.toInt().coerceAtLeast(1)
                 val target = (scrollState.value + if (forward) step else -step)
                     .coerceIn(0, scrollState.maxValue)
-                if (forward && target == scrollState.value) {
-                    // 已经到底，或者整章不足一屏滚不动：再点右侧就翻到下一章
-                    onNearEnd()
+                if (target == scrollState.value) {
+                    if (forward) onNearEnd() else currentOnPastStart()
                 } else {
                     scrollState.animateScrollTo(target)
                 }
@@ -730,6 +760,7 @@ private fun ScrollReader(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .nestedScroll(chapterStartScroll)
             .verticalScroll(scrollState)
             .padding(
                 horizontal = state.settings.horizontalPaddingDp.dp,

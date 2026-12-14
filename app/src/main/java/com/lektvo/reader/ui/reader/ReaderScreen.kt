@@ -5,7 +5,10 @@ import android.content.Context
 import android.os.BatteryManager
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -21,6 +24,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +34,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -368,10 +374,21 @@ fun ReaderScreen(
                 HintPill(text = "点两侧翻页 · 点中间呼出菜单", palette = palette)
             }
         }
-    }
 
-    if (state.tocOpen) {
-        TocSheet(state = state, palette = palette, onPick = viewModel::jumpToChapter, onDismiss = viewModel::closeToc)
+        // 目录浮层画在正文之上、同一个 Box 里：不另开对话框窗口，列表怎么滑都不会被拖掉
+        AnimatedVisibility(
+            visible = state.tocOpen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            TocOverlay(
+                state = state,
+                palette = palette,
+                onPick = viewModel::jumpToChapter,
+                onDismiss = viewModel::closeToc,
+            )
+        }
     }
 
     if (state.settingsOpen) {
@@ -1010,9 +1027,19 @@ private fun ReaderActionButton(
 
 // ---------------------------------------------------------------- 目录
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 目录浮层（铺满高度的自绘浮层，不再用 ModalBottomSheet）。
+ *
+ * 换掉的三个原因：
+ * 1. material3 1.3 的 sheet 内容区整块参与拖拽——滚章节列表时手指稍微带一点竖向离手，
+ *    整张 sheet 就被拽下去关掉，这也是「滑着滑着目录就没了」的根因；
+ * 2. 默认停在半展开态，列表可视区太小，1600+ 章的书翻起来很累；
+ * 3. 独立 dialog 窗口不参与阅读器自身的返回键与主题切换。
+ *
+ * 现在只有三种明确动作才会关：点右上角 ✕、点上方遮罩、按返回键。
+ */
 @Composable
-private fun TocSheet(
+private fun TocOverlay(
     state: ReaderUiState,
     palette: ReaderPalette,
     onPick: (Int) -> Unit,
@@ -1020,6 +1047,7 @@ private fun TocSheet(
 ) {
     var query by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val entries: List<Pair<Int, Chapter>> = remember(state.chapters, query) {
         if (query.isBlank()) {
             state.chapters.mapIndexed { index, chapter -> index to chapter }
@@ -1034,107 +1062,162 @@ private fun TocSheet(
         if (target >= 0) listState.scrollToItem(target)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surface,
-        contentColor = palette.text,
-    ) {
-        Column(modifier = Modifier.fillMaxHeight(0.86f)) {
-            SheetHeader(
-                title = "目录",
-                subtitle = "共 ${state.chapters.size} 章 · 已读 ${(state.progressPercent * 100).toInt()}%",
-                onClose = onDismiss,
-                titleColor = palette.text,
-                subtitleColor = palette.secondary,
-                closeContainer = palette.background,
-                closeTint = palette.text,
-                modifier = Modifier.padding(horizontal = Spacing.xl),
-            )
-            Spacer(Modifier.height(Spacing.md))
-            TextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索章节名") },
-                singleLine = true,
-                shape = RoundedCornerShape(50),
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "清空",
-                            modifier = Modifier.clickable { query = "" },
-                        )
-                    }
-                },
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = palette.background,
-                    unfocusedContainerColor = palette.background,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    cursorColor = palette.accent,
-                    focusedTextColor = palette.text,
-                    unfocusedTextColor = palette.text,
-                    focusedPlaceholderColor = palette.secondary,
-                    unfocusedPlaceholderColor = palette.secondary,
-                    focusedLeadingIconColor = palette.secondary,
-                    unfocusedLeadingIconColor = palette.secondary,
-                    focusedTrailingIconColor = palette.secondary,
-                    unfocusedTrailingIconColor = palette.secondary,
-                ),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xl),
-            )
-            Spacer(Modifier.height(Spacing.sm))
+    // 状态栏区域归系统所有（点它会拉下通知栏），所以浮层上方要留出一条真正可点的遮罩带
+    val topGap = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 44.dp
+    val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val panelInteraction = remember { MutableInteractionSource() }
 
-            if (entries.isEmpty()) {
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("没有匹配的章节", color = palette.secondary)
-                }
-            } else {
-                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
-                    itemsIndexed(entries) { _, (index, chapter) ->
-                        val current = index == state.chapterIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(index) }
-                                .padding(horizontal = Spacing.xl, vertical = Spacing.md),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${index + 1}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (current) palette.accent else palette.secondary,
-                                modifier = Modifier.width(32.dp),
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 遮罩：必须是一次明确的点击才关，滑动不会经过这里
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.background.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = scrimInteraction,
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(top = topGap)
+                .fillMaxSize()
+                .clip(shape),
+            shape = shape,
+            color = palette.surface,
+            contentColor = palette.text,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 吃掉落在空白处的点击，避免穿透到下面正文的翻页手势；滚动仍归列表自己
+                    .clickable(interactionSource = panelInteraction, indication = null) {},
+            ) {
+                SheetHeader(
+                    title = "目录",
+                    subtitle = "共 ${state.chapters.size} 章 · 在读第 ${state.chapterIndex + 1} 章 · 已读 " +
+                        "${(state.progressPercent * 100).toInt()}%",
+                    onClose = onDismiss,
+                    titleColor = palette.text,
+                    subtitleColor = palette.secondary,
+                    closeContainer = palette.background,
+                    closeTint = palette.text,
+                    modifier = Modifier.padding(horizontal = Spacing.xl),
+                )
+                Spacer(Modifier.height(Spacing.md))
+                TextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索章节名") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(50),
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "清空",
+                                modifier = Modifier.clickable { query = "" },
                             )
-                            Text(
-                                text = chapter.title,
-                                color = when {
-                                    current -> palette.accent
-                                    index < state.chapterIndex -> palette.text.copy(alpha = 0.45f)
-                                    else -> palette.text
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (current) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = palette.accent.copy(alpha = 0.16f),
+                        }
+                    },
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = palette.background,
+                        unfocusedContainerColor = palette.background,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        cursorColor = palette.accent,
+                        focusedTextColor = palette.text,
+                        unfocusedTextColor = palette.text,
+                        focusedPlaceholderColor = palette.secondary,
+                        unfocusedPlaceholderColor = palette.secondary,
+                        focusedLeadingIconColor = palette.secondary,
+                        unfocusedLeadingIconColor = palette.secondary,
+                        focusedTrailingIconColor = palette.secondary,
+                        unfocusedTrailingIconColor = palette.secondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xl),
+                )
+                Spacer(Modifier.height(Spacing.sm))
+
+                if (entries.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text("没有匹配的章节", color = palette.secondary)
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(entries) { _, (index, chapter) ->
+                                val current = index == state.chapterIndex
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        // 行高加大到 48dp 以上，减少误触相邻章节
+                                        .clickable { onPick(index) }
+                                        .padding(horizontal = Spacing.xl, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "在读",
+                                        text = "${index + 1}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = palette.accent,
-                                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = 2.dp),
+                                        color = if (current) palette.accent else palette.secondary,
+                                        modifier = Modifier.width(36.dp),
                                     )
+                                    Text(
+                                        text = chapter.title,
+                                        color = when {
+                                            current -> palette.accent
+                                            index < state.chapterIndex -> palette.text.copy(alpha = 0.45f)
+                                            else -> palette.text
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (current) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = palette.accent.copy(alpha = 0.16f),
+                                        ) {
+                                            Text(
+                                                "在读",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.accent,
+                                                modifier = Modifier.padding(horizontal = Spacing.md, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
+                            item { Spacer(Modifier.navigationBarsPadding().height(80.dp)) }
+                        }
+
+                        // 长目录翻远了以后，一键回到正在读的位置
+                        Surface(
+                            onClick = {
+                                val target = entries.indexOfFirst { it.first == state.chapterIndex }
+                                if (target >= 0) scope.launch { listState.animateScrollToItem(target) }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = palette.accent,
+                            contentColor = palette.onAccent,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .padding(end = Spacing.xl, bottom = Spacing.md),
+                        ) {
+                            Text(
+                                "回到在读",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                            )
                         }
                     }
-                    item { Spacer(Modifier.navigationBarsPadding().height(Spacing.md)) }
                 }
             }
         }

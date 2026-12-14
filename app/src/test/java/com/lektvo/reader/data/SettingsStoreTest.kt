@@ -1,6 +1,11 @@
 package com.lektvo.reader.data
 
 import androidx.test.core.app.ApplicationProvider
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.lektvo.reader.domain.reader.ReaderFont
+import com.lektvo.reader.domain.reader.LayoutPreset
 import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.ReaderTheme
 import kotlinx.coroutines.flow.first
@@ -21,6 +26,12 @@ import org.robolectric.annotation.Config
 class SettingsStoreTest {
 
     private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+    @org.junit.Before
+    fun clearPreferences() = kotlinx.coroutines.runBlocking {
+        context.settingsDataStore.edit { it.clear() }
+        Unit
+    }
 
     @Test
     fun shelfViewModeRoundTrip() = runTest {
@@ -62,5 +73,27 @@ class SettingsStoreTest {
         assertEquals(ReaderTheme.PAPER, settings.theme)
         assertEquals(FlipMode.COVER, settings.flipMode)
         assertTrue(settings.fontSizeSp in 14f..30f)
+    }
+
+    @Test fun oldPreferencesAndPresetRoundTrip() = runTest {
+        val store = SettingsStore(context)
+        assertEquals(LayoutPreset.COMFORT, store.readerSettings.first().preset)
+        context.settingsDataStore.edit {
+            it[floatPreferencesKey("reader_line_spacing")] = 1.55f
+            it[floatPreferencesKey("reader_h_padding")] = 20f
+            it[stringPreferencesKey("reader_font")] = "removed"
+        }
+        val old = store.readerSettings.first()
+        assertEquals(ReaderFont.SONG, old.font)
+        assertEquals(null, old.preset)
+        assertEquals(20f, old.horizontalPaddingDp)
+        store.updateReaderSettings { LayoutPreset.COMPACT.applyTo(it.copy(theme = ReaderTheme.GREEN)).toggleNight() }
+        val restored = SettingsStore(context).readerSettings.first()
+        assertEquals(LayoutPreset.COMPACT, restored.preset)
+        assertEquals(ReaderTheme.GREEN, restored.toggleNight().theme)
+        AppearanceMode.entries.forEach { mode ->
+            store.setAppearanceMode(mode)
+            assertEquals(mode, SettingsStore(context).appearanceMode.first())
+        }
     }
 }

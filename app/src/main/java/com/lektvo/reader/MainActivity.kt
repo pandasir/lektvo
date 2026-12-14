@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         val container = (application as LektvoApp).container
-        handleIntent(intent)
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             val appearance by container.settings.appearanceMode
                 .collectAsStateWithLifecycle(initialValue = AppearanceMode.SYSTEM)

@@ -91,7 +91,7 @@ fun <T> SegmentedPills(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(50),
+        shape = MaterialTheme.shapes.small,
         color = container,
     ) {
         Row(
@@ -101,7 +101,7 @@ fun <T> SegmentedPills(
             options.forEach { option ->
                 val isSelected = option == selected
                 Surface(
-                    shape = RoundedCornerShape(50),
+                    shape = MaterialTheme.shapes.small,
                     color = if (isSelected) selectedContainer else Color.Transparent,
                     contentColor = if (isSelected) selectedContentColor else contentColor,
                     modifier = Modifier
@@ -165,7 +165,7 @@ fun EmptyState(
             Spacer(Modifier.height(Spacing.xxl))
             Surface(
                 onClick = onAction,
-                shape = RoundedCornerShape(50),
+                shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
@@ -183,7 +183,7 @@ fun EmptyState(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
+                    .clip(MaterialTheme.shapes.small)
                     .clickable(onClick = onSecondaryAction)
                     .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
             )
@@ -266,14 +266,14 @@ fun ThinProgress(
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(50))
+            .clip(MaterialTheme.shapes.small)
             .background(track),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(progress.coerceIn(0f, 1f))
                 .height(height)
-                .clip(RoundedCornerShape(50))
+                .clip(MaterialTheme.shapes.small)
                 .background(color),
         )
     }

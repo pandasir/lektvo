@@ -9,6 +9,7 @@ import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.model.ReadingProgress
 import com.lektvo.reader.domain.model.ShelfItem
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
@@ -38,6 +39,8 @@ class BookRepository(
             }
         }
 
+    fun observeBook(id: String): Flow<Book?> = bookDao.observeBook(id).map { it?.toDomain() }
+
     suspend fun find(bookId: String): Book? = bookDao.findById(bookId)?.toDomain()
 
     suspend fun exists(bookId: String): Boolean = bookDao.findById(bookId) != null
@@ -47,6 +50,12 @@ class BookRepository(
     suspend fun updateMeta(bookId: String, title: String, author: String?) {
         bookDao.updateMeta(bookId, title, author)
     }
+
+    suspend fun editDetails(id: String, title: String, author: String?, intro: String?) =
+        bookDao.editDetails(id, title.trim(), author?.trim()?.ifEmpty { null }, intro?.trim()?.ifEmpty { null })
+
+    suspend fun setCoverMode(id: String, mode: String?, template: String? = null) =
+        bookDao.setCoverMode(id, mode, template)
 
     suspend fun updateCoverUrl(bookId: String, coverUrl: String?) {
         bookDao.updateCoverUrl(bookId, coverUrl)

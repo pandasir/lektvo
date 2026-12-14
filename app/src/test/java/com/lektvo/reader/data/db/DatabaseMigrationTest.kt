@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * 任务 1.3：v1 -> v2 迁移（design.md D9）。
+ * 任务 1.3：v1 -> v4 迁移（design.md D9）。
  *
  * v1 的建表语句照抄 `app/schemas/.../1.json`；升级后必须满足：
  * 旧数据一字不差，新列按「本地书」语义落地（sourceId 为 null、缓存数在 domain 层按全量处理）。
@@ -37,7 +37,7 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun v1ToV2KeepsExistingSheet() = runTest {
+    fun v1ToV4KeepsExistingSheet() = runTest {
         seedV1()
 
         val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
@@ -48,6 +48,9 @@ class DatabaseMigrationTest {
         assertEquals("旧书", book!!.title)
         assertEquals(1000, book.totalChars)
         // 新列：迁移后为空 / 0，本地书的 cachedChapters 由 mapper 按 chapterCount 补齐
+        assertNull(book.intro)
+        assertNull(book.coverTemplate)
+        assertNull(book.coverMode)
         assertNull(book.sourceId)
         assertNull(book.sourceBookUrl)
         assertEquals(0, book.cachedChapters)
@@ -71,7 +74,7 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun v1ToV2AcceptsSourcesAndArticles() = runTest {
+    fun v1ToV4AcceptsSourcesAndArticles() = runTest {
         seedV1()
 
         val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
@@ -110,6 +113,41 @@ class DatabaseMigrationTest {
         // 删除源级联删文章
         room.sourceDao().delete("https://example.com")
         assertEquals(0, room.articleDao().count("https://example.com"))
+    }
+
+    @Test
+    fun upgradeV3KeepsRemoteMetadataAndProgress() = runTest {
+        val file = context.getDatabasePath(dbName)
+        file.parentFile?.mkdirs()
+        val schema = File("schemas/com.lektvo.reader.data.db.LektvoDatabase/3.json")
+        val tables = org.json.JSONObject(schema.readText()).getJSONObject("database").getJSONArray("entities")
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            for (index in 0 until tables.length()) {
+                val table = tables.getJSONObject(index)
+                val name = table.getString("tableName")
+                fun create(sql: String) = db.execSQL(sql.replace("\${TABLE_NAME}", name))
+                create(table.getString("createSql"))
+                val indices = table.optJSONArray("indices") ?: continue
+                for (i in 0 until indices.length()) create(indices.getJSONObject(i).getString("createSql"))
+            }
+            db.execSQL("INSERT INTO book VALUES ('b1','旧书',NULL,'','UTF8',100,1,1,2,'s','b',1,'cover')")
+            db.execSQL("INSERT INTO chapter VALUES ('b1',0,'目录',-1,-1,100,'url')")
+            db.execSQL("INSERT INTO reading_progress VALUES ('b1',0,40,40,2,'url')")
+            db.execSQL("INSERT INTO source VALUES ('s','BOOK','源',NULL,1,0,'{}',2,0)")
+            db.version = 3
+        }
+        val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+        opened = room
+        val old = room.bookDao().findById("b1")!!.toDomain()
+        assertEquals("cover", old.coverUrl)
+        assertEquals(1, old.cachedChapters)
+        assertEquals(1, room.sourceDao().enabledCount("BOOK"))
+        assertEquals("url", room.chapterDao().find("b1", 0)?.remoteUrl)
+        assertEquals(40, room.progressDao().find("b1")?.charOffset)
+        assertNull(old.coverMode)
+        val updated = old.copy(intro = "内容", coverTemplate = "bamboo", coverMode = "generated")
+        room.bookDao().update(updated.toEntity())
+        assertEquals(updated, room.bookDao().findById("b1")!!.toDomain())
     }
 
     /** 按 v1 的实际结构造一个旧库，模拟已安装用户升级。 */

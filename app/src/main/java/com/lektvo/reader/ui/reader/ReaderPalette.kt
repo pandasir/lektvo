@@ -21,11 +21,11 @@ data class ReaderPalette(
 
 fun ReaderTheme.palette(): ReaderPalette = when (this) {
     ReaderTheme.PAPER -> ReaderPalette(
-        background = Color(0xFFF6EFE1),
+        background = Color(0xFFF7F2E7),
         text = Color(ReaderTheme.PAPER.textArgb),
         secondary = Color(0xFF7A6A55),
-        surface = Color(0xFFEFE6D5),
-        accent = Color(0xFF9A6B43),
+        surface = Color(0xFFFFFDF8),
+        accent = Color(0xFF30594B),
         onAccent = Color.White,
         divider = Color(0xFF2B2620).copy(alpha = 0.12f),
         danger = Color(0xFFB3261E),
@@ -68,6 +68,9 @@ fun ReaderTheme.palette(): ReaderPalette = when (this) {
         isDark = false,
     )
 
+    ReaderTheme.NIGHT -> ReaderTheme.BLACK.palette().copy(
+        background = Color(0xFF141715), text = Color(textArgb), surface = Color(0xFF222A24),
+    )
     ReaderTheme.BLACK -> ReaderPalette(
         background = Color(0xFF000000),
         text = Color(ReaderTheme.BLACK.textArgb),

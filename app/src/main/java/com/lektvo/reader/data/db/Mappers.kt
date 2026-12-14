@@ -25,6 +25,9 @@ fun BookEntity.toDomain(): Book {
         // 本地书的每一章都在文件里，不存在「部分缓存」；列上的值只对网络书有意义
         cachedChapters = if (remote) cachedChapters else chapterCount,
         coverUrl = coverUrl,
+        intro = intro,
+        coverTemplate = coverTemplate,
+        coverMode = coverMode,
     )
 }
 
@@ -42,6 +45,9 @@ fun Book.toEntity(): BookEntity = BookEntity(
     sourceBookUrl = sourceBookUrl,
     cachedChapters = cachedChapters,
     coverUrl = coverUrl,
+    intro = intro,
+    coverTemplate = coverTemplate,
+    coverMode = coverMode,
 )
 
 fun ChapterEntity.toDomain(): Chapter = Chapter(

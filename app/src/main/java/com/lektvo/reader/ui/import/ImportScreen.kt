@@ -89,6 +89,7 @@ fun ImportScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    androidx.activity.compose.BackHandler(state.chapterText == null) { viewModel.cancel() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) onCancel() else viewModel.import(uri)
     }
@@ -365,11 +366,17 @@ private fun PreviewContent(state: ImportUiState, viewModel: ImportViewModel) {
 
         item {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(vertical = Spacing.xs)) {
+                    Text(
+                        "更改编码或分章规则后会重新扫描，请核对下方目录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(Spacing.lg),
+                    )
                     FieldRow(
                         label = "文本编码",
                         value = preview.encoding.displayName,
@@ -474,7 +481,7 @@ private fun ImportBottomBar(busy: Boolean, onCancel: () -> Unit, onConfirm: () -
             Surface(
                 onClick = onConfirm,
                 enabled = !busy,
-                shape = RoundedCornerShape(50),
+                shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.fillMaxWidth(),

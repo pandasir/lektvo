@@ -105,6 +105,7 @@ fun SourceListScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(Spacing.sm))
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text(
                     text = "共 ${state.total} 个 · 已启用 ${state.enabled} 个" +
                         if (state.overSearchLimit) "（超过 ${SourceSearchLimit.MAX_SOURCES} 个，搜索只取前 ${SourceSearchLimit.MAX_SOURCES} 个）" else "",

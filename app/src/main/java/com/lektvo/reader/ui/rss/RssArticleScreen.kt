@@ -20,6 +20,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import com.lektvo.reader.ui.common.LocalAppContainer
+import com.lektvo.reader.ui.common.theme.PaperSerif
+import com.lektvo.reader.domain.reader.ReaderSettings
+import com.lektvo.reader.domain.reader.ReaderFont
+import com.lektvo.reader.ui.reader.palette
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,14 +54,16 @@ fun RssArticleScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    val settings by LocalAppContainer.current.settings.readerSettings.collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    val colors = settings.theme.palette()
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = colors.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
                     Text(
-                        text = state.title.ifBlank { "文章" },
+                        text = (if (state.openInWebView) "原网页 · " else "") + state.title.ifBlank { "文章" },
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -78,9 +87,9 @@ fun RssArticleScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        settings.javaScriptEnabled = false
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
+                        this.settings.javaScriptEnabled = false
+                        this.settings.allowFileAccess = false
+                        this.settings.allowContentAccess = false
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView,
@@ -104,9 +113,13 @@ fun RssArticleScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = Spacing.xl, vertical = Spacing.lg),
+                    .padding(horizontal = settings.horizontalPaddingDp.dp, vertical = Spacing.lg),
             ) {
-                Text(text = content, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = content, color = colors.text, fontSize = settings.fontSizeSp.sp,
+                    lineHeight = (settings.fontSizeSp * settings.lineSpacingMultiplier).sp,
+                    fontFamily = if (settings.font == ReaderFont.SONG) PaperSerif else androidx.compose.ui.text.font.FontFamily.SansSerif,
+                )
             }
 
             else -> Text(

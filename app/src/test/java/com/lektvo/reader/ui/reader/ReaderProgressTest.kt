@@ -171,4 +171,19 @@ class ReaderProgressTest {
         assertTrue(pageIndex > 0)
         assertTrue(ReaderSettings().configHash() != ReaderSettings(fontSizeSp = 22f).configHash())
     }
+
+    @Test fun fontAndViewportChangesKeepTheSameSourceCharacter() {
+        val raw = "长夜有风。".repeat(800)
+        val engine = com.lektvo.reader.domain.reader.PaginationEngine()
+        val anchor = 1830
+        for (font in List(4) { com.lektvo.reader.domain.reader.ReaderFont.entries[it % 2] }) {
+            val settings = com.lektvo.reader.domain.reader.ReaderSettings(font = font)
+            val sans = font == com.lektvo.reader.domain.reader.ReaderFont.SANS
+            val layout = engine.layout(raw, settings, if (sans) 1200 else 800, if (sans) 800 else 1200,
+                2f, 2f, if (sans) android.graphics.Typeface.SANS_SERIF else android.graphics.Typeface.SERIF, title = "第一回")
+            val pages = engine.pack(layout)
+            val index = com.lektvo.reader.domain.reader.PageBreaker.pageOf(pages, layout.displayText.displayOf(anchor))
+            assertTrue(anchor in pages[index].startSource..pages[index].endSource)
+        }
+    }
 }

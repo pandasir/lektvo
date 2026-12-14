@@ -1,36 +1,38 @@
 package com.lektvo.reader.ui.common.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.Font
+import com.lektvo.reader.R
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val Serif = FontFamily.Serif
+val PaperSerif = FontFamily(Font(R.font.source_han_serif))
 private val Sans = FontFamily.SansSerif
 
 val LektvoTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = Serif,
+        fontFamily = PaperSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 30.sp,
-        lineHeight = 38.sp,
+        fontSize = 32.sp,
+        lineHeight = 40.sp,
         letterSpacing = 0.sp,
     ),
     headlineMedium = TextStyle(
-        fontFamily = Serif,
+        fontFamily = PaperSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 26.sp,
         lineHeight = 34.sp,
     ),
     headlineSmall = TextStyle(
-        fontFamily = Serif,
+        fontFamily = PaperSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 22.sp,
         lineHeight = 30.sp,
     ),
     titleLarge = TextStyle(
-        fontFamily = Serif,
+        fontFamily = PaperSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 28.sp,
@@ -71,7 +73,7 @@ val LektvoTypography = Typography(
     ),
     labelSmall = TextStyle(
         fontFamily = Sans,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 15.sp,
         letterSpacing = 0.3.sp,
     ),

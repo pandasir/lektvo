@@ -1,5 +1,6 @@
 package com.lektvo.reader.ui.settings
 
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -23,6 +24,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.AlertDialog
+import com.lektvo.reader.R
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,22 +43,26 @@ import com.lektvo.reader.ui.common.theme.Spacing
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    onBack: () -> Unit,
+    onSources: () -> Unit,
     viewModel: SettingsViewModel = containerViewModel { SettingsViewModel(it) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    var licenseOpen by remember { mutableStateOf(false) }
+    if (licenseOpen) {
+        val resources = LocalContext.current.resources
+        val license = remember { resources.openRawResource(R.raw.source_han_serif_license).bufferedReader().use { it.readText() } }
+        AlertDialog(onDismissRequest = { licenseOpen = false }, title = { Text("思源宋体许可") },
+            text = { Text(license, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { licenseOpen = false }) { Text("关闭") } })
+    }
     Scaffold(
+        contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("设置", style = MaterialTheme.typography.titleLarge) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+                title = { Text("设置", style = MaterialTheme.typography.displaySmall) },
             )
         },
     ) { padding ->
@@ -80,6 +91,12 @@ fun SettingsScreen(
                 )
             }
 
+            SettingsGroup(title = "内容来源") {
+                TextButton(onClick = onSources, modifier = Modifier.fillMaxWidth()) {
+                    Text("书源与订阅源管理", modifier = Modifier.weight(1f))
+                    Text("管理")
+                }
+            }
             SettingsGroup(title = "书库") {
                 InfoRow("书籍", "${state.bookCount} 本")
                 InfoRow("占用空间", formatBytes(state.storageBytes))
@@ -87,6 +104,7 @@ fun SettingsScreen(
             }
 
             SettingsGroup(title = "关于") {
+                TextButton(onClick = { licenseOpen = true }) { Text("思源宋体许可") }
                 InfoRow("版本", state.versionName.ifBlank { "—" })
                 Spacer(Modifier.height(Spacing.sm))
                 Text(
@@ -110,7 +128,7 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
             modifier = Modifier.padding(bottom = Spacing.sm),
         )
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth(),
         ) {

@@ -6,7 +6,6 @@ import com.lektvo.reader.AppContainer
 import com.lektvo.reader.data.ShelfViewMode
 import com.lektvo.reader.domain.encoding.TextEncoding
 import com.lektvo.reader.domain.model.ShelfItem
-import com.lektvo.reader.ui.common.BookInfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +22,7 @@ enum class ShelfFilter(val label: String) {
     ALL("全部"),
     READING("在读"),
     FINISHED("已读完"),
-    UNSTARTED("未开始"),
+    UNSTARTED("未读"),
 }
 
 enum class ShelfSort(val label: String) {
@@ -40,6 +39,10 @@ data class ShelfCard(
     val started: Boolean,
     val finished: Boolean,
     val chapterLabel: String,
+    val ordinal: Int = 0,
+    val intro: String? = null,
+    val coverTemplate: String? = null,
+    val coverMode: String? = null,
     val encoding: TextEncoding = TextEncoding.UTF8,
     val totalChars: Int = 0,
     val chapterCount: Int = 0,
@@ -51,26 +54,7 @@ data class ShelfCard(
     val coverUrl: String? = null,
     val sourceId: String? = null,
     val sourceBookUrl: String? = null,
-) {
-    fun toInfo(): BookInfo = BookInfo(
-        id = id,
-        title = title,
-        author = author,
-        encoding = encoding,
-        totalChars = totalChars,
-        chapterCount = chapterCount,
-        createdAt = createdAt,
-        lastOpenedAt = lastOpenedAt,
-        percent = percent,
-        started = started,
-        finished = finished,
-        chapterLabel = chapterLabel,
-        sourceFileName = sourceFileName,
-        coverUrl = coverUrl,
-        sourceId = sourceId,
-        sourceBookUrl = sourceBookUrl,
-    )
-}
+)
 
 data class BookshelfUiState(
     val items: List<ShelfCard> = emptyList(),
@@ -80,19 +64,18 @@ data class BookshelfUiState(
     val query: String = "",
     val searchActive: Boolean = false,
     val loading: Boolean = true,
-    val editing: ShelfCard? = null,
-    val deleting: ShelfCard? = null,
-    val detail: ShelfCard? = null,
     val selected: Set<String> = emptySet(),
     val selectionMode: Boolean = false,
     val confirmDeleteSelected: Boolean = false,
     val counts: Map<ShelfFilter, Int> = emptyMap(),
     val totalBooks: Int = 0,
-    val continueCard: ShelfCard? = null,
+    val reading: List<ShelfCard> = emptyList(),
+    val focusedId: String? = null,
 ) {
     val isEmpty: Boolean get() = !loading && items.isEmpty()
     val emptyBecauseFilter: Boolean get() = items.isEmpty() && (filter != ShelfFilter.ALL || query.isNotBlank())
     val isEmptyShelf: Boolean get() = !loading && totalBooks == 0
+    val continueCard: ShelfCard? get() = reading.find { it.id == focusedId } ?: reading.firstOrNull()
     val showContinueCard: Boolean
         get() = continueCard != null && !searchActive && filter == ShelfFilter.ALL && !selectionMode
 }
@@ -133,16 +116,14 @@ object ShelfProjection {
         ShelfFilter.UNSTARTED to items.count { !it.started },
     )
 
-    /** 「继续阅读」卡片：最近打开过、还没读完的那一本。 */
-    fun continueCard(items: List<ShelfItem>, availableSources: Set<String> = emptySet()): ShelfCard? = items
+    fun reading(items: List<ShelfItem>, sources: Set<String> = emptySet()) = items
         .filter { it.started && !it.finished }
-        .maxWithOrNull(
-            compareBy<ShelfItem> { it.book.lastOpenedAt ?: Long.MIN_VALUE }
-                .thenBy { it.progress?.updatedAt ?: 0L },
-        )
-        ?.toCard(availableSources)
+        .sortedByDescending { it.book.lastOpenedAt ?: it.progress?.updatedAt }
+        .map { it.toCard(sources) }
 
-    private fun ShelfItem.toCard(availableSources: Set<String> = emptySet()): ShelfCard {
+    fun chapterName(card: ShelfCard, title: String?) = title?.takeIf { it.isNotBlank() } ?: card.chapterLabel
+
+    fun ShelfItem.toCard(availableSources: Set<String> = emptySet()): ShelfCard {
         val label = when {
             !started -> "未读"
             finished -> "已读完"
@@ -156,6 +137,10 @@ object ShelfProjection {
             started = started,
             finished = finished,
             chapterLabel = label,
+            ordinal = progress?.chapterOrdinal ?: 0,
+            intro = book.intro,
+            coverTemplate = book.coverTemplate,
+            coverMode = book.coverMode,
             encoding = book.encoding,
             totalChars = book.totalChars,
             chapterCount = book.chapterCount,
@@ -188,7 +173,6 @@ object ShelfProjection {
 sealed interface ShelfEvent {
     data class OpenBook(val bookId: String) : ShelfEvent
     data object OpenImport : ShelfEvent
-    data object OpenSettings : ShelfEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -200,9 +184,14 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     private val filter = MutableStateFlow(ShelfFilter.ALL)
     private val sort = MutableStateFlow(ShelfSort.RECENT)
     private val searchActive = MutableStateFlow(false)
-    private val editing = MutableStateFlow<ShelfCard?>(null)
-    private val deleting = MutableStateFlow<ShelfCard?>(null)
-    private val detail = MutableStateFlow<ShelfCard?>(null)
+    private val focusedId = MutableStateFlow<String?>(null)
+
+    fun focus(id: String) { focusedId.value = id }
+
+    suspend fun chapterName(card: ShelfCard): String = ShelfProjection.chapterName(
+        card, repository.chapter(card.id, card.ordinal)?.title,
+    )
+
     private val selection = MutableStateFlow(Selection(false, emptySet()))
     private val confirmDeleteSelected = MutableStateFlow(false)
 
@@ -249,13 +238,11 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
             loading = false,
             counts = ShelfProjection.counts(items),
             totalBooks = items.size,
-            continueCard = ShelfProjection.continueCard(items, loaded.sources),
+            reading = ShelfProjection.reading(items, loaded.sources),
             selected = selectionState.ids.filter { id -> items.any { it.book.id == id } }.toSet(),
             selectionMode = selectionState.active,
         )
-    }.combine(editing) { state, editingCard -> state.copy(editing = editingCard) }
-        .combine(deleting) { state, deletingCard -> state.copy(deleting = deletingCard) }
-        .combine(detail) { state, detailCard -> state.copy(detail = detailCard) }
+    }.combine(focusedId) { state, id -> state.copy(focusedId = id) }
         .combine(confirmDeleteSelected) { state, confirm -> state.copy(confirmDeleteSelected = confirm) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookshelfUiState())
 
@@ -299,6 +286,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun open(bookId: String) {
+        focus(bookId)
         exitSelection()
         viewModelScope.launch {
             repository.touch(bookId)
@@ -308,64 +296,6 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
 
     fun requestImport() {
         viewModelScope.launch { eventsChannel.send(ShelfEvent.OpenImport) }
-    }
-
-    /** 从头阅读：先把进度重置到第一章开头再打开。 */
-    fun openFromStart(bookId: String) {
-        exitSelection()
-        viewModelScope.launch {
-            repository.saveProgress(bookId, 0, 0)
-            repository.touch(bookId)
-            eventsChannel.send(ShelfEvent.OpenBook(bookId))
-        }
-    }
-
-    fun requestSettings() {
-        viewModelScope.launch { eventsChannel.send(ShelfEvent.OpenSettings) }
-    }
-
-    // ------------------------------------------------------------ 详情 / 编辑 / 删除
-
-    fun openDetail(card: ShelfCard) { detail.value = card }
-
-    fun closeDetail() { detail.value = null }
-
-    fun startEdit(card: ShelfCard) {
-        detail.value = null
-        editing.value = card
-    }
-
-    fun cancelEdit() { editing.value = null }
-
-    fun saveEdit(title: String, author: String?) {
-        val card = editing.value ?: return
-        editing.value = null
-        viewModelScope.launch { repository.updateMeta(card.id, title.trim(), author?.trim()?.ifBlank { null }) }
-    }
-
-    fun setCustomCover(bookId: String, uri: android.net.Uri) {
-        viewModelScope.launch {
-            container.covers.saveCustomCover(bookId, uri, container.appContext.contentResolver)
-        }
-    }
-
-    fun clearCover(bookId: String) {
-        viewModelScope.launch {
-            container.covers.clearCover(bookId)
-        }
-    }
-
-    fun startDelete(card: ShelfCard) {
-        detail.value = null
-        deleting.value = card
-    }
-
-    fun cancelDelete() { deleting.value = null }
-
-    fun confirmDelete() {
-        val card = deleting.value ?: return
-        deleting.value = null
-        viewModelScope.launch { removeBooks(listOf(card.id)) }
     }
 
     // ------------------------------------------------------------ 多选

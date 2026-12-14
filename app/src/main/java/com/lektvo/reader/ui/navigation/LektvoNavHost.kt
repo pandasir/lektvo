@@ -1,6 +1,17 @@
 package com.lektvo.reader.ui.navigation
 
 import android.net.Uri
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.navigation.compose.currentBackStackEntryAsState
+import com.lektvo.reader.ui.rss.SubscriptionsScreen
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,9 +41,11 @@ import com.lektvo.reader.ui.source.SourceSearchScreen
 import com.lektvo.reader.ui.settings.SettingsScreen
 
 object Routes {
+    const val SUBSCRIPTIONS = "subscriptions"
     const val SHELF = "shelf"
     const val IMPORT = "import"
     const val SETTINGS = "settings"
+    const val DETAIL = "details/{bookId}"
     const val READER = "reader/{bookId}"
     fun reader(bookId: String) = "reader/$bookId"
 
@@ -73,6 +86,55 @@ fun LektvoNavHost() {
         }
     }
 
+    val entry by navController.currentBackStackEntryAsState()
+    val selected = entry?.destination?.route
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) { LektvoGraph(navController) }
+        if (selected in destinations.keys) {
+            PaperNavigation(selected) { route ->
+                if (route != selected) navController.navigate(route) {
+                    popUpTo(Routes.SHELF) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        }
+    }
+}
+
+private val destinations = linkedMapOf(
+    Routes.SHELF to ("书架" to Icons.Outlined.LibraryBooks),
+    Routes.SOURCE_SEARCH to ("搜书" to Icons.Outlined.Search),
+    Routes.SUBSCRIPTIONS to ("订阅" to Icons.Outlined.RssFeed),
+    Routes.SETTINGS to ("设置" to Icons.Outlined.Settings),
+)
+
+@Composable
+private fun PaperNavigation(selected: String?, navigate: (String) -> Unit) {
+    Surface {
+        Column(Modifier.navigationBarsPadding()) {
+            HorizontalDivider(thickness = 0.5.dp)
+            Row(Modifier.fillMaxWidth()) {
+                destinations.forEach { (route, item) ->
+                    val active = route == selected
+                    val color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(
+                        modifier = Modifier.weight(1f).selectable(active, role = Role.Tab) { navigate(route) }
+                            .padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(item.second, null, tint = color)
+                        Text(item.first, color = color, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
     NavHost(
         navController = navController,
         startDestination = Routes.SHELF,
@@ -85,10 +147,8 @@ fun LektvoNavHost() {
             BookshelfScreen(
                 onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
                 onImport = { navController.navigate(Routes.IMPORT) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onDetails = { navController.navigate("details/$it") },
                 onOpenSources = { navController.navigate(Routes.SOURCES) },
-                onManageCache = { bookId -> navController.navigate(Routes.bookCache(bookId)) },
-                onOpenSearch = { navController.navigate(Routes.SOURCE_SEARCH) },
             )
         }
         composable(Routes.IMPORT) {
@@ -141,11 +201,10 @@ fun LektvoNavHost() {
         }
         composable(Routes.SOURCE_SEARCH) {
             SourceSearchScreen(
-                onBack = { navController.popBackStack() },
+                onManage = { navController.navigate(Routes.SOURCES) },
+                onImport = { navController.navigate(Routes.sourceImport()) },
                 onOpenBook = { bookId ->
-                    navController.navigate(Routes.reader(bookId)) {
-                        popUpTo(Routes.SHELF)
-                    }
+                    navController.navigate(Routes.reader(bookId))
                 },
             )
         }
@@ -198,14 +257,40 @@ fun LektvoNavHost() {
             )
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(onBack = { navController.popBackStack() })
+            SettingsScreen(onSources = { navController.navigate(Routes.SOURCES) })
+        }
+        composable(Routes.SUBSCRIPTIONS) {
+            SubscriptionsScreen(
+                onManage = { navController.navigate(Routes.SOURCES) },
+                onImport = { navController.navigate(Routes.sourceImport()) },
+                onOpen = { url, name -> navController.navigate(Routes.rssFeed(url, name)) },
+            )
+        }
+        composable(Routes.DETAIL) { entry ->
+            val id = entry.arguments?.getString("bookId").orEmpty()
+            com.lektvo.reader.ui.common.BookDetails(
+                id = id,
+                onBack = { navController.popBackStack() },
+                onCache = { navController.navigate(Routes.bookCache(id)) },
+                onDelete = { navController.popBackStack(Routes.SHELF, false) },
+                onRead = { chapter ->
+                    val previous = navController.previousBackStackEntry
+                    navController.popBackStack()
+                    if (previous?.destination?.route != Routes.READER) navController.navigate(Routes.reader(id))
+                    if (chapter != null) navController.currentBackStackEntry?.savedStateHandle?.set("jump", chapter)
+                },
+            )
         }
         composable(
             route = Routes.READER,
             arguments = listOf(navArgument("bookId") { type = NavType.StringType }),
         ) { entry ->
             val bookId = entry.arguments?.getString("bookId").orEmpty()
+            val jump by entry.savedStateHandle.getStateFlow<Int?>("jump", null).collectAsStateWithLifecycle()
             ReaderScreen(
+                onDetails = { navController.navigate("details/$bookId") },
+                selectedChapter = jump,
+                onConsumed = { entry.savedStateHandle.set<Int?>("jump", null) },
                 bookId = bookId,
                 onBack = { navController.popBackStack() },
             )

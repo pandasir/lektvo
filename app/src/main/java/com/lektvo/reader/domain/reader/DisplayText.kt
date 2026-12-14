@@ -28,6 +28,12 @@ class DisplayText(
         return text.length - 1
     }
 
+    /** 目录补出的标题只占显示空间，原文与进度仍从零开始。 */
+    fun withHeading(title: String): DisplayText {
+        val prefix = title.trim() + "\n"
+        return DisplayText(prefix + text, IntArray(prefix.length) + sourceIndex)
+    }
+
     companion object {
         const val INDENT_CHAR = '\u3000'
 
@@ -56,7 +62,8 @@ class DisplayText(
             val lineStarts = IntArray(lines.size)
             lines.forEachIndexed { index, line ->
                 lineStarts[index] = sourceCursor
-                sourceCursor += line.length + 1
+                sourceCursor += line.length
+                sourceCursor += if (chapterText.startsWith("\r\n", sourceCursor)) 2 else 1
             }
 
             var wroteAny = false

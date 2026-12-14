@@ -10,7 +10,20 @@ enum class ReaderTheme(val label: String, val textArgb: Int) {
     WHITE("纯白", 0xFF1A1A1A.toInt()),
     GREEN("护眼", 0xFF22301F.toInt()),
     WARM_GRAY("暖灰", 0xFF2A2A28.toInt()),
+    NIGHT("松墨", 0xFFD8DFD8.toInt()),
     BLACK("纯黑", 0xFFB9BDB6.toInt()),
+}
+
+enum class ReaderFont(val label: String) { SONG("宋体"), SANS("黑体") }
+
+enum class LayoutPreset(val label: String, val size: Float, val leading: Float, val gap: Float, val margin: Float) {
+    COMPACT("紧凑", 17f, 1.4f, 6f, 18f),
+    COMFORT("舒适", 19f, 1.6f, 8f, 24f),
+    RELAXED("宽松", 21f, 1.8f, 12f, 28f);
+
+    fun applyTo(settings: ReaderSettings) = settings.copy(
+        fontSizeSp = size, lineSpacingMultiplier = leading, paragraphSpacingDp = gap, horizontalPaddingDp = margin,
+    )
 }
 
 enum class FlipMode(val label: String) {
@@ -25,9 +38,9 @@ enum class FlipMode(val label: String) {
  */
 data class ReaderSettings(
     val fontSizeSp: Float = 19f,
-    val lineSpacingMultiplier: Float = 1.55f,
+    val lineSpacingMultiplier: Float = 1.6f,
     val paragraphSpacingDp: Float = 8f,
-    val horizontalPaddingDp: Float = 20f,
+    val horizontalPaddingDp: Float = 24f,
     val verticalPaddingDp: Float = 16f,
     val indentChars: Int = 2,
     val theme: ReaderTheme = ReaderTheme.PAPER,
@@ -38,7 +51,16 @@ data class ReaderSettings(
     val keepScreenOn: Boolean = true,
     /** 是否显示页眉（章节名）与页脚（时间 / 电量 / 页码）。只影响可视区域高度，不进缓存 key。 */
     val pageInfo: Boolean = true,
+    val font: ReaderFont = ReaderFont.SONG,
+    val lastLight: ReaderTheme = ReaderTheme.PAPER,
 ) {
+    val preset get() = LayoutPreset.entries.find { it.applyTo(this) == this }
+
+    fun toggleNight() = when (theme) {
+        ReaderTheme.NIGHT, ReaderTheme.BLACK -> copy(theme = lastLight)
+        else -> copy(theme = ReaderTheme.NIGHT, lastLight = theme)
+    }
+
     fun configHash(): Int {
         var result = fontSizeSp.hashCode()
         result = 31 * result + lineSpacingMultiplier.hashCode()
@@ -48,7 +70,7 @@ data class ReaderSettings(
         result = 31 * result + indentChars
         // 主题决定正文颜色，换主题必须重新排版，否则颜色不会变
         result = 31 * result + theme.ordinal
-        return result
+        return 31 * result + font.ordinal
     }
 
     companion object {

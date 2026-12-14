@@ -1,0 +1,199 @@
+package com.lektvo.reader.ui.common
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lektvo.reader.domain.model.Chapter
+import com.lektvo.reader.domain.source.SourceKind
+import com.lektvo.reader.ui.bookshelf.JacketImage
+import com.lektvo.reader.ui.bookshelf.ShelfCard
+import com.lektvo.reader.ui.bookshelf.ShelfProjection.toCard
+import com.lektvo.reader.ui.common.theme.Sage40
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+fun formatCharCount(chars: Int): String = when {
+    chars >= 100_000_000 -> "%.1f亿".format(chars / 100_000_000.0)
+    chars >= 10_000 -> "%.1f万".format(chars / 10_000.0)
+    else -> chars.toString()
+}
+
+private enum class Action(val label: String) {
+    TOC("目录"), EDIT("编辑信息"), COVER("更换封面"), RESTART("从头阅读"), DELETE("删除书籍")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit) {
+    val app = LocalAppContainer.current
+    val details by remember(id) {
+        combine(app.books.observeShelf(), app.sources.observeEnabled(SourceKind.BOOK)) { items, sources ->
+            items.find { it.book.id == id }?.toCard(sources.map { it.url }.toSet())
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val chapters by remember(id) { app.books.observeChapters(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val card = details ?: return
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    var action by rememberSaveable { mutableStateOf<Action?>(null) }
+    var tint by remember { mutableStateOf(Sage40) }
+    val colors = MaterialTheme.colorScheme
+    val snackbar = remember { SnackbarHostState() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            if (!app.covers.saveCustomCover(id, uri, app.appContext.contentResolver)) snackbar.showSnackbar("无法保存这张封面")
+        }
+    }
+    Scaffold(contentWindowInsets = WindowInsets(0), snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
+        Button(onClick = { onRead(null) }, modifier = Modifier.navigationBarsPadding().fillMaxWidth()
+            .padding(horizontal = 22.dp, vertical = 12.dp).heightIn(min = 52.dp), shape = MaterialTheme.shapes.medium) {
+            Text(if (card.started) "继续阅读" else "开始阅读", fontSize = 16.sp)
+        }
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth()) {
+                PaperScene(true, tint, Modifier.matchParentSize())
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "管理书籍") }
+                        DropdownMenu(menu, { menu = false }) {
+                            Action.entries.filter { it != Action.TOC }.forEach { item ->
+                                DropdownMenuItem({ Text(item.label) }, { menu = false; action = item })
+                            }
+                        }
+                    }
+                }
+                JacketImage(card, Modifier.align(Alignment.Center).statusBarsPadding().padding(top = 52.dp, bottom = 36.dp)
+                    .size(140.dp, 204.dp)) { tint = it }
+            }
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(card.title, style = MaterialTheme.typography.headlineMedium)
+                card.author?.let { Text("$it  著", color = colors.onSurfaceVariant) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.SpaceEvenly) {
+                    Stat("${card.chapterCount} 章", "全书目录")
+                    if (card.totalChars > 0) Stat("约 ${formatCharCount(card.totalChars)}字", "篇幅")
+                    Stat(if (card.isRemote) "网络" else "本地 TXT", "来源")
+                }
+                HorizontalDivider()
+                card.intro?.takeIf { it.isNotBlank() }?.let {
+                    Text("简介", Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge)
+                    Text(it, Modifier.fillMaxWidth(), lineHeight = 27.sp)
+                    HorizontalDivider()
+                }
+                Row(Modifier.fillMaxWidth().clickable { action = Action.TOC }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Outlined.List, null, tint = colors.primary)
+                    Text("目录", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
+                    Text("共 ${card.chapterCount} 章  ›", color = colors.onSurfaceVariant)
+                }
+                if (card.started) Text("读至    ${chapters.getOrNull(card.ordinal)?.title ?: card.chapterLabel}", Modifier.fillMaxWidth(), color = colors.primary)
+                if (card.isRemote) TextButton(onClick = onCache) { Text("${card.cacheState.label} · 更新目录与管理缓存") }
+                else Text("${card.sourceFileName} · ${card.encoding.displayName}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    val dismiss = { action = null }
+    when (action) {
+        Action.TOC -> ModalBottomSheet(onDismissRequest = dismiss) {
+            DetailContents(card, chapters) { dismiss(); onRead(it) }
+        }
+        Action.EDIT -> EditDetails(card, dismiss) { title, author, intro ->
+            scope.launch { app.books.editDetails(id, title, author, intro); dismiss() }
+        }
+        Action.COVER -> ModalBottomSheet(onDismissRequest = dismiss) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+                TextButton(onClick = { dismiss(); picker.launch("image/*") }) { Text("从相册选封面") }
+                TextButton(onClick = { scope.launch { app.covers.selectCover(id, null, true); dismiss() } }) { Text("恢复自动") }
+                TextButton(onClick = { scope.launch { app.covers.clearCover(id); dismiss() } }) { Text("使用装帧") }
+            }
+            LazyRow(contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(Jacket.entries) { jacket ->
+                    Column(Modifier.clickable {
+                        scope.launch { app.covers.selectCover(id, jacket.name); dismiss() }
+                    }.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        BookCover(card.title, Modifier.size(88.dp, 128.dp), author = card.author, template = jacket.name)
+                        Text(jacket.label, Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }
+        Action.RESTART -> LaunchedEffect(Unit) { dismiss(); onRead(0) }
+        Action.DELETE -> AlertDialog(onDismissRequest = dismiss, title = { Text("删除《${card.title}》？") },
+            text = { Text("将同时删除本地副本、缓存与阅读进度。") }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        app.contentSource.forgetBook(id)
+                        app.covers.evict(id)
+                        app.books.delete(id)
+                        onDelete()
+                    }
+                }) { Text("删除", color = colors.error) }
+            })
+        null -> Unit
+    }
+}
+
+@Composable
+private fun Stat(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun DetailContents(card: ShelfCard, chapters: List<Chapter>, onPick: (Int) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val list = rememberLazyListState()
+    val matches = remember(query, chapters) { chapters.filter { it.title.contains(query, true) } }
+    LaunchedEffect(query, chapters) {
+        if (matches.isNotEmpty()) list.scrollToItem(if (query.isBlank()) card.ordinal.coerceIn(matches.indices) else 0)
+    }
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        Text("目录 · ${(card.percent * 100).toInt()}%", style = MaterialTheme.typography.titleLarge)
+        OutlinedTextField(query, { query = it }, label = { Text("搜索章节名") }, modifier = Modifier.fillMaxWidth())
+        LazyColumn(state = list) {
+            items(matches, key = { it.ordinal }) { chapter ->
+                val color = when {
+                    chapter.ordinal == card.ordinal -> MaterialTheme.colorScheme.primary
+                    chapter.ordinal < card.ordinal -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Text(chapter.title, Modifier.fillMaxWidth().clickable { onPick(chapter.ordinal) }.padding(vertical = 15.dp), color = color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditDetails(card: ShelfCard, dismiss: () -> Unit, save: (String, String, String) -> Unit) {
+    var title by rememberSaveable { mutableStateOf(card.title) }
+    var author by rememberSaveable { mutableStateOf(card.author.orEmpty()) }
+    var intro by rememberSaveable { mutableStateOf(card.intro.orEmpty()) }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("编辑信息") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            OutlinedTextField(title, { title = it }, label = { Text("书名") })
+            OutlinedTextField(author, { author = it }, label = { Text("作者") })
+            OutlinedTextField(intro, { intro = it }, label = { Text("简介") })
+        }
+    }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } }, confirmButton = {
+        TextButton(onClick = { save(title, author, intro) }, enabled = title.isNotBlank()) { Text("保存") }
+    })
+}

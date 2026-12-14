@@ -91,4 +91,18 @@ class ProgressivePaginationTest {
             fullPages.last().endChar >= prefixPages.last().endChar,
         )
     }
+
+    @Test fun headingIsUniqueAndConsistentAcrossPrefixAndFull() {
+        for (title in listOf("第一回", "章".repeat(120))) {
+            for (raw in listOf(longChapter, "$title\n$longChapter")) {
+                fun measure(limit: Int?) = engine.layout(raw, settings, 1080, 1920, 3f, 3f, Typeface.SERIF, limit, title)
+                val full = measure(null)
+                val prefix = measure(8000)
+                assertEquals(0, full.displayText.text.indexOf(title))
+                assertEquals(-1, full.displayText.text.indexOf(title, title.length))
+                assertEquals(engine.pack(full).first(), engine.pack(prefix).first())
+                assertEquals(raw.lastIndex, full.displayText.sourceIndex.last())
+            }
+        }
+    }
 }

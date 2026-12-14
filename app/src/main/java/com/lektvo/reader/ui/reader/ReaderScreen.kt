@@ -1,5 +1,7 @@
 package com.lektvo.reader.ui.reader
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.font.FontWeight
 import android.app.Activity
 import android.content.Context
 import android.os.BatteryManager
@@ -7,6 +9,11 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.TextButton
+import com.lektvo.reader.domain.reader.LayoutPreset
+import com.lektvo.reader.domain.reader.ReaderFont
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -110,12 +117,9 @@ import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.Paginated
 import com.lektvo.reader.domain.reader.ReaderSettings
 import com.lektvo.reader.domain.reader.ReaderTheme
-import com.lektvo.reader.ui.common.BookDetailSheet
-import com.lektvo.reader.ui.common.BookInfo
 import com.lektvo.reader.ui.common.CircleIconButton
 import com.lektvo.reader.ui.common.SegmentedPills
 import com.lektvo.reader.ui.common.SettingRow
-import com.lektvo.reader.ui.common.SheetColors
 import com.lektvo.reader.ui.common.SheetHeader
 import com.lektvo.reader.ui.common.containerViewModel
 import com.lektvo.reader.ui.common.theme.Motion
@@ -137,9 +141,18 @@ private object ReaderHints {
 fun ReaderScreen(
     bookId: String,
     onBack: () -> Unit,
+    onDetails: () -> Unit,
+    selectedChapter: Int?,
+    onConsumed: () -> Unit,
     viewModel: ReaderViewModel = containerViewModel { ReaderViewModel(it, bookId) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedChapter, state.chapters.size) {
+        if (selectedChapter != null && selectedChapter in state.chapters.indices) {
+            viewModel.jumpToChapter(selectedChapter)
+            onConsumed()
+        }
+    }
     val palette = state.settings.theme.palette()
     val density = LocalDensity.current
     val view = LocalView.current
@@ -230,7 +243,6 @@ fun ReaderScreen(
 
     BackHandler {
         when {
-            state.detailOpen -> viewModel.closeDetail()
             state.settingsOpen -> viewModel.closeSettings()
             state.tocOpen -> viewModel.closeToc()
             state.controlsVisible -> viewModel.hideControls()
@@ -265,7 +277,7 @@ fun ReaderScreen(
         ) {
             if (state.settings.pageInfo) {
                 PageHeader(
-                    title = state.chapterTitle,
+                    title = state.book?.title.orEmpty(),
                     percent = state.progressPercent,
                     palette = palette,
                     horizontalPaddingDp = state.settings.horizontalPaddingDp,
@@ -339,7 +351,7 @@ fun ReaderScreen(
                     settingsTab = tab
                     viewModel.openSettings()
                 },
-                onDetail = viewModel::openDetail,
+                onNight = { viewModel.updateSettings { it.toggleNight() } },
                 onScrub = { fraction ->
                     val target = (fraction * state.chapters.size).toInt()
                         .coerceIn(0, (state.chapters.size - 1).coerceAtLeast(0))
@@ -398,48 +410,12 @@ fun ReaderScreen(
             tab = settingsTab,
             onTabChange = { settingsTab = it },
             viewModel = viewModel,
+            onDetails = { viewModel.closeSettings(); onDetails() },
             onDismiss = viewModel::closeSettings,
         )
     }
 
-    val book = state.book
-    if (state.detailOpen && book != null) {
-        BookDetailSheet(
-            info = BookInfo(
-                id = book.id,
-                title = book.title,
-                author = book.author,
-                encoding = book.encoding,
-                totalChars = book.totalChars,
-                chapterCount = book.chapterCount,
-                createdAt = book.createdAt,
-                lastOpenedAt = book.lastOpenedAt,
-                percent = state.progressPercent,
-                started = true,
-                finished = state.progressPercent >= 0.999f,
-                chapterLabel = "第 ${state.chapterIndex + 1} 章",
-                sourceFileName = book.sourceFileName,
-            ),
-            colors = palette.sheetColors(),
-            onDismiss = viewModel::closeDetail,
-            onRead = null,
-            onReadFromStart = viewModel::restartFromBeginning,
-        )
-    }
 }
-
-private fun ReaderPalette.sheetColors(): SheetColors = SheetColors(
-    container = surface,
-    content = text,
-    muted = secondary,
-    accent = accent,
-    onAccent = onAccent,
-    tile = background,
-    danger = danger,
-    isDark = isDark,
-)
-
-// ---------------------------------------------------------------- 页眉页脚
 
 @Composable
 private fun PageHeader(
@@ -655,9 +631,31 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     val bottom = contentBottom.coerceAtMost(height)
     clipRect(left = left, top = top, right = right, bottom = bottom) {
         translate(left = left, top = top - page.top) {
-            drawIntoCanvas { canvas -> paginated.layout.draw(canvas.nativeCanvas) }
+            drawIntoCanvas { canvas -> paginated.drawChapter(canvas.nativeCanvas) }
         }
     }
+}
+
+private fun Paginated.drawChapter(canvas: android.graphics.Canvas) {
+    layout.draw(canvas)
+    val center = chapter.sealCenter ?: return
+    val unit = chapter.density
+    val x = contentWidth / 2f
+    canvas.save()
+    canvas.translate(x, center)
+    canvas.scale(unit, unit)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xffb85442.toInt()
+        strokeWidth = .7f
+        textAlign = android.graphics.Paint.Align.CENTER
+    }
+    canvas.drawLine(-62f, 0f, -19f, 0f, paint)
+    canvas.drawLine(19f, 0f, 62f, 0f, paint)
+    canvas.drawRoundRect(-9f, -9f, 9f, 9f, 2f, 2f, paint)
+    paint.color = android.graphics.Color.WHITE
+    paint.textSize = 13f
+    canvas.drawText("卷", 0f, 5f, paint)
+    canvas.restore()
 }
 
 @Composable
@@ -743,7 +741,7 @@ private fun ScrollReader(
                 .fillMaxWidth()
                 .height(with(density) { (paginated.layoutHeight + paginated.verticalPaddingPx * 2).toDp() }),
         ) {
-            drawIntoCanvas { canvas -> paginated.layout.draw(canvas.nativeCanvas) }
+            drawIntoCanvas { canvas -> paginated.drawChapter(canvas.nativeCanvas) }
         }
     }
 }
@@ -795,7 +793,7 @@ private fun ReaderControls(
     onBack: () -> Unit,
     onToc: () -> Unit,
     onSettings: (Int) -> Unit,
-    onDetail: () -> Unit,
+    onNight: () -> Unit,
     onScrub: (Float) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
@@ -823,7 +821,7 @@ private fun ReaderControls(
                 palette = palette,
                 onToc = onToc,
                 onSettings = onSettings,
-                onDetail = onDetail,
+                onNight = onNight,
                 onScrub = onScrub,
                 onPrevChapter = onPrevChapter,
                 onNextChapter = onNextChapter,
@@ -880,7 +878,7 @@ private fun ReaderBottomBar(
     palette: ReaderPalette,
     onToc: () -> Unit,
     onSettings: (Int) -> Unit,
-    onDetail: () -> Unit,
+    onNight: () -> Unit,
     onScrub: (Float) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
@@ -943,37 +941,19 @@ private fun ReaderBottomBar(
 
             Spacer(Modifier.height(Spacing.md))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                ReaderActionButton(
-                    icon = Icons.AutoMirrored.Filled.List,
-                    label = "目录",
-                    palette = palette,
-                    onClick = onToc,
-                    modifier = Modifier.weight(1f),
-                )
-                ReaderActionButton(
-                    icon = Icons.Filled.FormatSize,
-                    label = "排版",
-                    palette = palette,
-                    onClick = { onSettings(0) },
-                    modifier = Modifier.weight(1f),
-                )
-                ReaderActionButton(
-                    icon = Icons.Filled.Palette,
-                    label = "外观",
-                    palette = palette,
-                    onClick = { onSettings(1) },
-                    modifier = Modifier.weight(1f),
-                )
-                ReaderActionButton(
-                    icon = Icons.Filled.Info,
-                    label = "详情",
-                    palette = palette,
-                    onClick = onDetail,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            ReadingActions(palette, onToc, onSettings, onNight)
         }
+    }
+}
+
+@Composable
+private fun ReadingActions(palette: ReaderPalette, toc: () -> Unit, select: (Int) -> Unit, night: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        ReaderActionButton(Icons.AutoMirrored.Filled.List, "目录", palette, toc, Modifier.weight(1f))
+        ReaderActionButton(Icons.Outlined.LightMode, "亮度", palette, { select(1) }, Modifier.weight(1f))
+        ReaderActionButton(Icons.Outlined.FormatSize, "排版", palette, { select(0) }, Modifier.weight(1f))
+        ReaderActionButton(Icons.Outlined.DarkMode, if (palette.isDark) "日间" else "夜间", palette, night, Modifier.weight(1f))
+        ReaderActionButton(Icons.Outlined.MoreHoriz, "更多", palette, { select(2) }, Modifier.weight(1f))
     }
 }
 
@@ -1005,8 +985,7 @@ private fun ReaderActionButton(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = palette.background,
+        color = Color.Transparent,
         contentColor = palette.text,
         modifier = modifier,
     ) {
@@ -1233,6 +1212,7 @@ private fun ReaderSettingsSheet(
     palette: ReaderPalette,
     tab: Int,
     onTabChange: (Int) -> Unit,
+    onDetails: () -> Unit,
     viewModel: ReaderViewModel,
     onDismiss: () -> Unit,
 ) {
@@ -1246,39 +1226,43 @@ private fun ReaderSettingsSheet(
         scrimColor = Color.Transparent,
         dragHandle = { BottomSheetDefaults.DragHandle(color = palette.secondary.copy(alpha = 0.4f)) },
     ) {
+        val sheetView = LocalView.current
+        androidx.compose.runtime.SideEffect {
+            val window = (sheetView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            if (window != null) {
+                val bars = WindowCompat.getInsetsController(window, sheetView)
+                bars.isAppearanceLightStatusBars = !palette.isDark
+                bars.isAppearanceLightNavigationBars = !palette.isDark
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.54f)
+                .fillMaxHeight(0.62f)
                 .padding(horizontal = Spacing.xl)
                 .padding(bottom = Spacing.lg)
                 .navigationBarsPadding(),
         ) {
             SheetHeader(
-                title = "阅读设置",
+                title = listOf("排版", "亮度与外观", "更多")[tab],
                 onClose = onDismiss,
                 titleColor = palette.text,
                 closeContainer = palette.background,
                 closeTint = palette.text,
             )
-            Spacer(Modifier.height(Spacing.md))
-            SegmentedPills(
-                options = listOf(0, 1, 2),
-                selected = tab,
-                onSelect = onTabChange,
-                label = { listOf("排版", "外观", "翻页")[it] },
-                fillWidth = true,
-                container = palette.background,
-                selectedContainer = palette.accent,
-                contentColor = palette.secondary,
-                selectedContentColor = palette.onAccent,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(Spacing.md))
-            when (tab) {
-                0 -> TypesettingTab(state, palette, viewModel)
-                1 -> AppearanceTab(state, palette, viewModel)
-                else -> FlipTab(state, palette, viewModel)
+            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                when (tab) {
+                    0 -> TypesettingTab(state, palette, viewModel)
+                    1 -> AppearanceTab(state, palette, viewModel)
+                    else -> Column {
+                        TextButton(onClick = onDetails) { Text("书籍详情", color = palette.accent) }
+                        FlipTab(state, palette, viewModel)
+                    }
+                }
+            }
+            HorizontalDivider(color = palette.divider)
+            ReadingActions(palette, { viewModel.closeSettings(); viewModel.openToc() }, onTabChange) {
+                viewModel.updateSettings { it.toggleNight() }
             }
         }
     }
@@ -1291,6 +1275,28 @@ private fun TypesettingTab(state: ReaderUiState, palette: ReaderPalette, viewMod
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
+        var custom by remember { mutableStateOf(false) }
+        SegmentedPills(
+            options = listOf(0, 1, 2, 3),
+            selected = if (custom) 3 else settings.preset?.ordinal ?: 3,
+            onSelect = { index ->
+                custom = index == 3
+                LayoutPreset.entries.getOrNull(index)?.let { preset -> viewModel.updateSettings(preset::applyTo) }
+            },
+            label = { LayoutPreset.entries.getOrNull(it)?.label ?: "自定义" },
+            fillWidth = true, container = palette.background, selectedContainer = palette.accent,
+            contentColor = palette.text, selectedContentColor = palette.onAccent,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("字体", Modifier.weight(1f), color = palette.text)
+            ReaderFont.entries.forEach { font ->
+                TextButton(onClick = { viewModel.updateSettings { it.copy(font = font) } }) {
+                    Text(font.label, color = if (settings.font == font) palette.accent else palette.secondary,
+                        fontWeight = if (settings.font == font) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+        }
         FontSizeRow(
             value = settings.fontSizeSp,
             onChange = viewModel::setFontSize,
@@ -1352,7 +1358,7 @@ private fun AppearanceTab(state: ReaderUiState, palette: ReaderPalette, viewMode
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
             ReaderTheme.entries.forEach { theme ->
                 ThemeSwatch(
                     theme = theme,
@@ -1522,6 +1528,7 @@ private fun StepButton(text: String, enabled: Boolean, palette: ReaderPalette, o
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun CompactSlider(
     label: String,
     valueText: String,
@@ -1544,6 +1551,16 @@ private fun CompactSlider(
             value = value,
             onValueChange = onChange,
             valueRange = range,
+            thumb = {
+                Box(Modifier.size(16.dp).background(palette.accent, CircleShape).padding(5.dp)
+                    .background(palette.surface, CircleShape))
+            },
+            track = {
+                val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+                Box(Modifier.fillMaxWidth().height(4.dp).background(palette.divider, CircleShape)) {
+                    Box(Modifier.fillMaxWidth(fraction).height(4.dp).background(palette.accent, CircleShape))
+                }
+            },
             colors = sliderColors(palette),
             modifier = Modifier.weight(1f),
         )

@@ -110,4 +110,20 @@ class ShelfProjectionTest {
             ShelfProjection.project(items, ShelfFilter.ALL, ShelfSort.IMPORTED).map { it.id },
         )
     }
+
+    @Test
+    fun browsingReadingCarouselNeverChangesProgress() {
+        val items = (1..3).map { n ->
+            val book = book("$n", "样书$n", lastOpenedAt = n.toLong())
+            ShelfItem(book, progress(book, 9, 100, if (n == 3) 1000 else 800))
+        }
+        val state = BookshelfUiState(reading = ShelfProjection.reading(items))
+        assertEquals(listOf("2", "1"), state.reading.map { it.id })
+        val selected = state.copy(focusedId = "1").continueCard!!
+        assertEquals("1", selected.id)
+        assertEquals(800, items.first().progress!!.absoluteChars)
+        assertEquals("第 10 章", ShelfProjection.chapterName(selected, null))
+        assertEquals(false, state.copy(filter = ShelfFilter.READING).showContinueCard)
+        assertEquals(false, state.copy(searchActive = true).showContinueCard)
+    }
 }

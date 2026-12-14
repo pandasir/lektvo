@@ -47,6 +47,17 @@ class CoverStore(
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
+    private val templates = LruCache<Int, Bitmap>(7)
+
+    internal fun artwork(resources: android.content.res.Resources, image: Int): Bitmap =
+        templates.get(image) ?: BitmapFactory.decodeResource(resources, image).also { templates.put(image, it) }
+
+    internal val lettering = object : LruCache<List<Any?>, android.graphics.drawable.Drawable>(8 * 1024) {
+        override fun sizeOf(key: List<Any?>, value: android.graphics.drawable.Drawable) =
+            if (value is android.graphics.drawable.BitmapDrawable) (value.bitmap.byteCount / 1024).coerceAtLeast(1)
+            else 64 // 最多保留 128 条短书名的绘制记录
+    }
+
     private val bookLocks = ConcurrentHashMap<String, Mutex>()
     private val failedUrls = ConcurrentHashMap.newKeySet<String>()
     private val backfilledIds = ConcurrentHashMap.newKeySet<String>()
@@ -65,7 +76,7 @@ class CoverStore(
 
     /**
      * Cache-First 加载封面：内存 -> 磁盘 -> 网络下载（含老网络书补抓）。
-     * 任何失败均静默返回 null，由 UI 无缝回退到精装首字封面。
+     * 任何失败均静默返回 null，由 UI 无缝回退到离线装帧。
      */
     suspend fun load(
         bookId: String,
@@ -137,6 +148,7 @@ class CoverStore(
                 val target = files.coverFile(bookId)
                 if (!writeAtomically(target, encoded)) return@withContext false
 
+                books.setCoverMode(bookId, "custom")
                 memory.put(bookId, bitmap)
                 bumpRevision(bookId)
                 true
@@ -144,24 +156,27 @@ class CoverStore(
         }
     }
 
-    /** 清除本地封面缓存 / 自定义封面，恢复精装首字占位封面。 */
-    suspend fun clearCover(bookId: String) {
-        val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
-        mutex.withLock {
+    suspend fun selectCover(bookId: String, template: String?, automatic: Boolean = false) {
+        bookLocks.computeIfAbsent(bookId) { Mutex() }.withLock {
             withContext(Dispatchers.IO) {
-                files.coverFile(bookId).delete()
-                memory.remove(bookId)
-                // 同时清空数据库 coverUrl，避免网络书立刻重新下载回来
-                books.updateCoverUrl(bookId, null)
-                backfilledIds.add(bookId)
+                books.setCoverMode(bookId, if (automatic) null else "generated", template)
+                if (automatic) {
+                    files.coverFile(bookId).delete()
+                    memory.remove(bookId)
+                    backfilledIds.remove(bookId)
+                }
                 bumpRevision(bookId)
             }
         }
     }
 
+    suspend fun clearCover(bookId: String) = selectCover(bookId, null)
+
     /** 系统内存紧张时释放位图缓存（下一次显示会从磁盘重新解码，成本约几毫秒）。 */
     fun trimMemory() {
         memory.evictAll()
+        lettering.evictAll()
+        templates.evictAll()
     }
 
     fun evict(bookId: String) {

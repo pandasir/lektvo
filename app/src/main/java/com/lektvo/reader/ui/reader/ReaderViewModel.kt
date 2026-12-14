@@ -7,6 +7,7 @@ import com.lektvo.reader.AppContainer
 import com.lektvo.reader.domain.model.Book
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.reader.FlipMode
+import com.lektvo.reader.domain.reader.ReaderFont
 import com.lektvo.reader.domain.reader.PageBreaker
 import com.lektvo.reader.domain.reader.ChapterLayout
 import com.lektvo.reader.domain.reader.Paginated
@@ -38,7 +39,6 @@ data class ReaderUiState(
     val controlsVisible: Boolean = false,
     val tocOpen: Boolean = false,
     val settingsOpen: Boolean = false,
-    val detailOpen: Boolean = false,
     val loading: Boolean = true,
     val boundaryHint: String? = null,
     /** 滚动模式下当前可见区域首字符在原章中的位置（分页模式不使用）。 */
@@ -84,7 +84,12 @@ class ReaderViewModel(
 
     private val engine = PaginationEngine()
     private val layoutCache = LruCache<String, ChapterLayout>(3)
-    private val typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    private val song by lazy { container.appContext.resources.getFont(com.lektvo.reader.R.font.source_han_serif) }
+    private fun typeface(settings: ReaderSettings) = when (settings.font) {
+        ReaderFont.SONG -> song
+        ReaderFont.SANS -> Typeface.SANS_SERIF
+    }
+    private var loadJob: Job? = null
 
     private var viewportWidth = 0
     private var viewportHeight = 0
@@ -130,6 +135,11 @@ class ReaderViewModel(
                     loading = chapters.isEmpty(),
                 )
             }
+            viewModelScope.launch {
+                container.books.observeBook(bookId).collect { updated ->
+                    if (updated != null) _state.update { it.copy(book = updated) }
+                }
+            }
             container.books.touch(bookId)
             if (chapters.isNotEmpty()) {
                 loadChapter(
@@ -142,12 +152,14 @@ class ReaderViewModel(
             container.settings.readerSettings.collect { settings ->
                 val current = _state.value
                 if (current.settings == settings) return@collect
-                val changedLayout = current.settings.configHash() != settings.configHash()
+                val target = restoreTarget()
+                val changedLayout = current.settings.configHash() != settings.configHash() ||
+                    current.settings.flipMode != settings.flipMode
                 _state.update { it.copy(settings = settings) }
                 if (changedLayout && viewportWidth > 0 && current.chapters.isNotEmpty()) {
                     loadChapter(
                         index = _state.value.chapterIndex,
-                        targetSourceOffset = restoreTarget(),
+                        targetSourceOffset = target,
                         useCache = false,
                     )
                 }
@@ -156,7 +168,7 @@ class ReaderViewModel(
     }
 
     fun onViewport(width: Int, height: Int, density: Float, scaledDensity: Float) {
-        if (width == viewportWidth && height == viewportHeight) return
+        if (width == viewportWidth && height == viewportHeight && density == this.density && scaledDensity == this.scaledDensity) return
         viewportWidth = width
         viewportHeight = height
         this.density = density
@@ -182,6 +194,12 @@ class ReaderViewModel(
         val settings = _state.value.settings
         val key = cacheKey(chapter.ordinal, settings)
         val token = ++loadToken
+        loadJob?.cancel()
+        completionJob?.cancel()
+        val viewportWidth = this.viewportWidth
+        val viewportHeight = this.viewportHeight
+        val density = this.density
+        val scaledDensity = this.scaledDensity
 
         if (useCache) {
             layoutCache[key]?.let { cached ->
@@ -192,7 +210,7 @@ class ReaderViewModel(
             }
         }
 
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val text = try {
                 withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -216,7 +234,8 @@ class ReaderViewModel(
             if (token != loadToken) return@launch
 
             // 超长章节先排前缀，首屏立刻可见；整章排版在后台补全（见 design.md D5）
-            if (text.length > LARGE_CHAPTER_CHARS) {
+            var publishedPrefix = false
+            if (text.length > LARGE_CHAPTER_CHARS && targetSourceOffset < PREFIX_CHARS / 2) {
                 val prefix = withContext(Dispatchers.Default) {
                     engine.layout(
                         chapterText = text,
@@ -225,12 +244,13 @@ class ReaderViewModel(
                         heightPx = viewportHeight,
                         density = density,
                         scaledDensity = scaledDensity,
-                        typeface = typeface,
+                        typeface = typeface(settings),
                         maxChars = PREFIX_CHARS,
                         title = chapter.title,
                     )
                 }
                 if (token != loadToken) return@launch
+                publishedPrefix = true
                 publish(
                     index,
                     chapter,
@@ -249,14 +269,13 @@ class ReaderViewModel(
                         heightPx = viewportHeight,
                         density = density,
                         scaledDensity = scaledDensity,
-                        typeface = typeface,
+                        typeface = typeface(settings),
                         title = chapter.title,
                     )
                 }
                 if (token != loadToken) return@launch
                 layoutCache.put(key, full)
-                val keepSource = _state.value.paginated?.let { _state.value.currentSourceOffset() }
-                    ?: targetSourceOffset
+                val keepSource = if (publishedPrefix) _state.value.currentSourceOffset() else targetSourceOffset
                 publish(index, chapter, Paginated(full, engine.pack(full), complete = true), keepSource)
                 prefetch(chapters.getOrNull(index + 1), settings)
                 scheduleSave()
@@ -295,7 +314,7 @@ class ReaderViewModel(
     }
 
     private fun cacheKey(ordinal: Int, settings: ReaderSettings): String =
-        "$ordinal:${settings.configHash()}:$viewportWidth:$viewportHeight"
+        "$ordinal:${settings.configHash()}:$viewportWidth:$viewportHeight:$density:$scaledDensity"
 
     private fun prefetch(chapter: Chapter?, settings: ReaderSettings) {
         if (chapter == null) return
@@ -306,11 +325,11 @@ class ReaderViewModel(
                 .getOrNull() ?: return@launch
             val layout = withContext(Dispatchers.Default) {
                 engine.layout(
-                    text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface,
+                    text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface(settings),
                     title = chapter.title,
                 )
             }
-            layoutCache.put(key, layout)
+            if (key == cacheKey(chapter.ordinal, _state.value.settings)) layoutCache.put(key, layout)
         }
     }
 
@@ -385,9 +404,12 @@ class ReaderViewModel(
     }
 
     fun jumpToChapter(ordinal: Int) {
-        _state.update { it.copy(tocOpen = false, detailOpen = false) }
         // 进度由 loadChapter 排完版后落库；这里立刻存的话写的还是跳之前的章节
-        loadChapter(ordinal, 0)
+        _state.update { it.copy(tocOpen = false) }
+        if (viewportWidth <= 0) {
+            _state.update { it.copy(chapterIndex = ordinal) }
+            pendingSourceOffset = 0
+        } else loadChapter(ordinal, 0)
     }
 
     /** 从头阅读：回到第一章首页。 */
@@ -407,9 +429,7 @@ class ReaderViewModel(
 
     fun closeSettings() { _state.update { it.copy(settingsOpen = false) } }
 
-    fun openDetail() { _state.update { it.copy(detailOpen = true, controlsVisible = false) } }
 
-    fun closeDetail() { _state.update { it.copy(detailOpen = false) } }
 
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
         viewModelScope.launch { container.settings.updateReaderSettings(transform) }

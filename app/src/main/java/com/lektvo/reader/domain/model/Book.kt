@@ -34,6 +34,9 @@ data class Book(
     val cachedChapters: Int = chapterCount,
     /** 封面地址（网络书由书源抓取；本地书默认 null，可由用户自定义封面）。 */
     val coverUrl: String? = null,
+    val intro: String? = null,
+    val coverTemplate: String? = null,
+    val coverMode: String? = null,
 ) {
     val isRemote: Boolean get() = sourceId != null
 }

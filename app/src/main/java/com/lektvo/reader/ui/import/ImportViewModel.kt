@@ -54,6 +54,9 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
     private val eventsChannel = Channel<ImportEvent>(Channel.BUFFERED)
     val events: Flow<ImportEvent> = eventsChannel.receiveAsFlow()
 
+    private var previewJob: kotlinx.coroutines.Job? = null
+    private var committing = false
+    private var cancelling = false
     private val importer = container.importer
     private val resolver = container.appContext.contentResolver
 
@@ -64,7 +67,7 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
         _state.update {
             it.copy(busy = true, failure = null, duplicateTitle = null, fileName = name, progress = 0f)
         }
-        viewModelScope.launch {
+        previewJob = viewModelScope.launch {
             try {
                 val outcome = importer.prepare(
                     fileName = name,
@@ -94,6 +97,8 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
                         it.copy(busy = false, stage = null, duplicateTitle = outcome.title)
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: ImportException) {
                 _state.update { it.copy(busy = false, stage = null, failure = e.failure) }
             } catch (e: Exception) {
@@ -103,18 +108,21 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun changeEncoding(encoding: TextEncoding) {
+        if (previewJob?.isActive == true || committing || cancelling) return
         val preview = _state.value.preview ?: return
         if (preview.encoding == encoding) return
         rescan(encoding = encoding)
     }
 
     fun changeRule(ruleId: String?) {
+        if (previewJob?.isActive == true || committing || cancelling) return
         _state.update { it.copy(ruleId = ruleId, customRegexError = null) }
         val rule = ruleId?.let { ChapterRules.byId(it) }
         rescan(rule = rule)
     }
 
     fun applyCustomRegex(raw: String) {
+        if (previewJob?.isActive == true || committing || cancelling) return
         val pattern = raw.trim()
         if (pattern.isEmpty()) {
             _state.update { it.copy(customRegexError = "请输入正则") }
@@ -134,9 +142,10 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
     fun updateAuthor(value: String) { _state.update { it.copy(author = value) } }
 
     fun openChapter(ordinal: Int) {
+        if (previewJob?.isActive == true || committing || cancelling) return
         val preview = _state.value.preview ?: return
         val chapter = preview.chapters.getOrNull(ordinal) ?: return
-        viewModelScope.launch {
+        previewJob = viewModelScope.launch {
             val text = importer.readChapter(preview, ordinal)
             _state.update { it.copy(chapterText = ChapterText(chapter.title, text)) }
         }
@@ -145,7 +154,9 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
     fun dismissChapterText() { _state.update { it.copy(chapterText = null) } }
 
     fun confirm() {
+        if (previewJob?.isActive == true || committing || cancelling) return
         val preview = _state.value.preview ?: return
+        committing = true
         val title = _state.value.title.trim().ifEmpty { preview.fileName }
         val author = _state.value.author.trim().ifBlank { null }
         _state.update { it.copy(busy = true) }
@@ -157,8 +168,14 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun cancel() {
-        _state.value.preview?.let { importer.discard(it) }
-        viewModelScope.launch { eventsChannel.send(ImportEvent.Cancelled) }
+        if (committing || cancelling) return
+        cancelling = true
+        viewModelScope.launch {
+            previewJob?.cancel()
+            previewJob?.join()
+            _state.value.preview?.let { importer.discard(it) }
+            eventsChannel.send(ImportEvent.Cancelled)
+        }
     }
 
     fun clearFailure() { _state.update { it.copy(failure = null, duplicateTitle = null) } }
@@ -168,7 +185,7 @@ class ImportViewModel(private val container: AppContainer) : ViewModel() {
     private fun rescan(encoding: TextEncoding? = null, rule: ChapterRule? = null) {
         val preview = _state.value.preview ?: return
         _state.update { it.copy(busy = true) }
-        viewModelScope.launch {
+        previewJob = viewModelScope.launch {
             val updated = importer.rescan(
                 preview = preview,
                 encoding = encoding ?: preview.encoding,

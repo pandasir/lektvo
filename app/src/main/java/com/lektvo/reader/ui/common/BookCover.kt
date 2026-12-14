@@ -1,213 +1,223 @@
 package com.lektvo.reader.ui.common
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Canvas
+import android.graphics.Canvas
+import android.graphics.Picture
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.PictureDrawable
+import android.os.Build
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import android.icu.text.BreakIterator
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.lektvo.reader.ui.common.theme.coverPaletteFor
+import com.lektvo.reader.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/**
- * 精装实体书风格的封面组件：
- * - 提供 [bookId] 时优先以 Cache-First 加载真实封面图（已缓存的网络书封面或用户自定义封面）；
- * - 无封面或加载中时回退为按书名哈希生成的精装首字占位封面；
- * - 无论真图还是占位图，统一叠加左侧书脊压痕高光、右侧纸页微光与落地投影。
- */
+private const val GOLD = 0xFFF4DBA4.toInt()
+
+enum class Jacket(val label: String, val image: Int, val ink: Int = GOLD) {
+    RIVER("江山", R.drawable.cover_river),
+    NIGHT("月夜", R.drawable.cover_night),
+    BAMBOO("竹影", R.drawable.cover_bamboo, 0xFF3D3222.toInt()),
+    MIST("烟雨", R.drawable.cover_mist, 0xFF233F3A.toInt()),
+    WAVE("浪纹", R.drawable.cover_wave),
+    PEONY("牡丹", R.drawable.cover_peony, 0xFF602B29.toInt()),
+    SUMMIT("云峰", R.drawable.cover_summit);
+
+    companion object {
+        fun forTitle(title: String, template: String?): Jacket {
+            entries.find { it.name == template }?.let { return it }
+            // 固定混合高低位，避免相近中文书名集中到同一模板。
+            val hash = title.fold(0) { acc, ch -> acc * 178 + ch.code }
+            return entries[((hash xor (hash ushr 16)) and Int.MAX_VALUE) % entries.size]
+        }
+    }
+}
+
+private fun glyphs(value: String, limit: Int): List<String> {
+    val iterator = BreakIterator.getCharacterInstance()
+    iterator.setText(value)
+    val result = mutableListOf<String>()
+    var start = iterator.first()
+    while (start < value.length) {
+        val end = iterator.next()
+        if (result.size == limit - 1 && end < value.length) {
+            result.add("…")
+            break
+        }
+        result.add(value.substring(start, end))
+        start = end
+    }
+    return result
+}
+
+private fun lettering(context: android.content.Context, jacket: Jacket, title: String, author: String?, width: Int): Drawable {
+    val height = width * 210 / 144
+    // Android 9 起硬件画布可回放文字指令，避免每本书分配一张透明纹理。
+    if (Build.VERSION.SDK_INT >= 28) {
+        val picture = Picture()
+        val canvas = picture.beginRecording(width, height)
+        drawJacket(context, canvas, jacket, title, author, width)
+        picture.endRecording()
+        return PictureDrawable(picture)
+    }
+    val target = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    drawJacket(context, Canvas(target), jacket, title, author, width)
+    return BitmapDrawable(context.resources, target)
+}
+
+private fun drawJacket(context: android.content.Context, canvas: Canvas, jacket: Jacket, title: String, author: String?, width: Int) {
+    canvas.scale(width / 144f, width / 144f)
+    val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = context.resources.getFont(R.font.source_han_serif)
+        color = jacket.ink
+        textAlign = android.graphics.Paint.Align.CENTER
+    }
+    // 所有同模板的书共用底图。
+    val label = title.trim().ifBlank { "书" }
+    val horizontal = label.all { it.code < 256 }
+    val chars = glyphs(label, 24)
+    val columns = (chars.size + 5) / 6
+    if (horizontal || columns > 1) {
+        paint.color = if (jacket.ink == GOLD) 0xC0182725.toInt() else 0xDDF9EACF.toInt()
+        canvas.drawRoundRect(13f, 12f, 132f, 146f, 4f, 4f, paint)
+        paint.color = jacket.ink
+    }
+    if (horizontal) {
+        paint.textSize = 15f
+        paint.textAlign = android.graphics.Paint.Align.LEFT
+        val layout = android.text.StaticLayout.Builder.obtain(label, 0, label.length, paint, 104)
+            .setMaxLines(5).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        canvas.save()
+        canvas.translate(20f, 18f)
+        layout.draw(canvas)
+        canvas.restore()
+    } else {
+        paint.textSize = when (columns) {
+            1 -> if (chars.size <= 4) 23f else 18f
+            2 -> 17f
+            else -> 14f
+        }
+        paint.isFakeBoldText = true
+        chars.forEachIndexed { i, ch ->
+            canvas.drawText(ch, 108f - (i / 6) * 21f, 36f + i % 6 * (paint.textSize + 3f), paint)
+        }
+    }
+    paint.textAlign = android.graphics.Paint.Align.CENTER
+    paint.isFakeBoldText = false
+    paint.textSize = 9f
+    val x = if (horizontal) 112f else 108f - columns * 21f
+    val y = if (horizontal) 123f else 29f
+    val byline = glyphs(author.orEmpty(), 6)
+    byline.forEachIndexed { i, ch -> canvas.drawText(ch, x, y + i * 11f, paint) }
+    val seal = y + byline.size * 11f + 3f
+    paint.color = 0xffb85442.toInt()
+    canvas.drawRoundRect(x - 5, seal, x + 5, seal + 10, 1f, 1f, paint)
+    paint.color = android.graphics.Color.WHITE
+    canvas.drawText("印", x, seal + 8f, paint)
+}
+
 @Composable
 fun BookCover(
     title: String,
     modifier: Modifier = Modifier,
-    corner: Dp = 10.dp,
-    elevation: Dp = 6.dp,
+    corner: Dp = 4.dp,
+    elevation: Dp = 4.dp,
     bookId: String? = null,
     coverUrl: String? = null,
     sourceId: String? = null,
     sourceBookUrl: String? = null,
+    author: String? = null,
+    template: String? = null,
+    mode: String? = null,
+    onTint: ((Color) -> Unit)? = null,
 ) {
-    val palette = coverPaletteFor(title)
-    val spineCorner = (corner * 0.4f).coerceAtLeast(3.dp)
-    val shape = RoundedCornerShape(
-        topStart = spineCorner,
-        bottomStart = spineCorner,
-        topEnd = corner,
-        bottomEnd = corner,
-    )
-
     val container = LocalAppContainer.current
-    val revisions by container.covers.revisions.collectAsStateWithLifecycle()
-    val revision = if (bookId != null) revisions[bookId] ?: 0L else 0L
-
-    var bitmap by remember(bookId, revision) {
-        mutableStateOf<Bitmap?>(bookId?.let { container.covers.peekMemory(it) })
+    val store = container.covers
+    val revisions by store.revisions.collectAsStateWithLifecycle()
+    val revision = bookId?.let { revisions[it] } ?: 0L
+    val shape = RoundedCornerShape(corner)
+    val jacket = Jacket.forTitle(title, template)
+    val night = MaterialTheme.colorScheme.background.luminance() < .4f
+    val useImage = bookId != null && mode != "generated"
+    var image by remember(bookId, revision, mode) { mutableStateOf(if (useImage) store.peekMemory(bookId!!) else null) }
+    LaunchedEffect(bookId, revision, mode, coverUrl, sourceId, sourceBookUrl) {
+        if (bookId != null && useImage) image = store.load(bookId, coverUrl, sourceId, sourceBookUrl)
     }
-
-    LaunchedEffect(bookId, coverUrl, sourceId, sourceBookUrl, revision) {
-        if (bookId == null) {
-            bitmap = null
-            return@LaunchedEffect
-        }
-        val loaded = container.covers.load(
-            bookId = bookId,
-            coverUrl = coverUrl,
-            sourceId = sourceId,
-            sourceBookUrl = sourceBookUrl,
-        )
-        bitmap = loaded
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .then(
-                if (elevation > 0.dp) {
-                    Modifier.shadow(
-                        elevation = elevation,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = 0.24f),
-                        spotColor = Color.Black.copy(alpha = 0.30f),
-                    )
-                } else {
-                    Modifier
-                },
-            )
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(palette.start, palette.end),
-                    start = Offset(0f, 0f),
-                    end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val compact = maxWidth < 60.dp
-        val spineWidth = if (compact) 6.dp else 9.dp
-        val frameInset = if (compact) 4.dp else 7.dp
-        val fontSize = (maxWidth.value * 0.34f).coerceIn(14f, 40f).sp
-
-        val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-
-        if (imageBitmap != null) {
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+    BoxWithConstraints(modifier.shadow(elevation, shape).clip(shape)) {
+        val bitmap = image
+        if (bitmap != null) {
+            Image(bitmap.asImageBitmap(), title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            Canvas(Modifier.fillMaxSize()) {
-                val min = size.minDimension
-                // 柔和漫射光晕
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.08f),
-                        radius = min * 0.85f,
-                    ),
-                    radius = min * 0.85f,
-                    center = Offset(size.width * 0.88f, size.height * 0.08f),
-                )
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.08f),
-                    radius = min * 0.55f,
-                    center = Offset(size.width * 0.08f, size.height * 0.96f),
-                )
-
-                // 内框细线（避开左侧书脊）
-                val insetPx = frameInset.toPx()
-                val leftInsetPx = spineWidth.toPx() + insetPx * 0.65f
-                val frameWidth = (size.width - leftInsetPx - insetPx).coerceAtLeast(0f)
-                val frameHeight = (size.height - insetPx * 2f).coerceAtLeast(0f)
-                if (frameWidth > 4f && frameHeight > 4f) {
-                    val frameRadius = (if (compact) 3.dp else 5.dp).toPx()
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.18f),
-                        topLeft = Offset(leftInsetPx, insetPx),
-                        size = Size(frameWidth, frameHeight),
-                        cornerRadius = CornerRadius(frameRadius, frameRadius),
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
+            val width = when {
+                maxWidth <= 76.dp -> 144
+                maxWidth <= 115.dp -> 288
+                else -> 432
+            }
+            val key = listOf("v1", jacket.name, title, author, width, revision)
+            var letters by remember(key) { mutableStateOf(store.lettering.get(key)) }
+            LaunchedEffect(key) {
+                if (letters == null) letters = withContext(Dispatchers.Default) {
+                    lettering(container.appContext, jacket, title, author, width).also { store.lettering.put(key, it) }
                 }
             }
-
-            // 衬线首字（略向右偏以在除书脊外的封面视觉居中）
-            Text(
-                text = title.trim().take(1).ifEmpty { "书" },
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = fontSize,
-                    lineHeight = fontSize,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = Color.White.copy(alpha = 0.95f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(start = spineWidth * 0.45f),
-            )
+            val art = remember(jacket) { store.artwork(container.appContext.resources, jacket.image).asImageBitmap() }
+            Image(art, title, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+            letters?.let { layer ->
+                Box(Modifier.fillMaxSize().drawWithCache {
+                    val dest = android.graphics.RectF(0f, 0f, size.width, size.height)
+                    onDrawBehind {
+                        drawIntoCanvas { canvas ->
+                            when (layer) {
+                                is PictureDrawable -> canvas.nativeCanvas.drawPicture(layer.picture, dest)
+                                is BitmapDrawable -> canvas.nativeCanvas.drawBitmap(layer.bitmap, null, dest, layer.paint)
+                            }
+                        }
+                    }
+                })
+            }
         }
+        if (night) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .17f)))
+        if (onTint != null) LaunchedEffect(bitmap, jacket) {
+            val color = withContext(Dispatchers.Default) {
+                val sample = bitmap ?: store.artwork(container.appContext.resources, jacket.image)
+                Bitmap.createScaledBitmap(sample, 4, 4, true).getPixel(1, 1)
+            }
+            onTint(Color(color))
+        }
+    }
+}
 
-        // 左侧书脊压痕与高光（真图与占位图共用，保持实体书触感）
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .width(spineWidth)
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = 0.24f),
-                            0.38f to Color.White.copy(alpha = 0.22f),
-                            0.68f to Color.Black.copy(alpha = 0.14f),
-                            1.0f to Color.White.copy(alpha = 0.05f),
-                        ),
-                    ),
-                ),
-        )
-
-        // 右侧纸页边缘微光
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .padding(vertical = 2.dp)
-                .width(1.5.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.36f),
-                            Color.White.copy(alpha = 0.14f),
-                        ),
-                    ),
-                ),
-        )
+@Composable
+fun PaperScene(wide: Boolean, tint: Color, modifier: Modifier) {
+    val night = MaterialTheme.colorScheme.background.luminance() < .4f
+    val scene = when {
+        wide && night -> R.drawable.paper_night_wide
+        wide -> R.drawable.paper_day_wide
+        night -> R.drawable.paper_night
+        else -> R.drawable.paper_day
+    }
+    Box(modifier) {
+        Image(painterResource(scene), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        Box(Modifier.matchParentSize().background(tint.copy(alpha = .07f)))
     }
 }

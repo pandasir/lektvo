@@ -25,6 +25,7 @@ data class SourceListUiState(
     val enabled: Int = 0,
     val detail: Source? = null,
     val confirmDelete: Source? = null,
+    val error: String? = null,
 ) {
     /** 搜索上限（design D5）：启用源超过上限时，搜索只取前 N 个。 */
     val overSearchLimit: Boolean get() = enabled > SourceSearchLimit.MAX_SOURCES
@@ -45,56 +46,33 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
     private val groupFilter = MutableStateFlow<String?>(null)
     private val detail = MutableStateFlow<Source?>(null)
     private val confirmDelete = MutableStateFlow<Source?>(null)
-    private val groups = MutableStateFlow<List<String>>(emptyList())
-    private val counts = MutableStateFlow(0 to 0)
-
+    private val error = MutableStateFlow<String?>(null)
     private val _state = MutableStateFlow(SourceListUiState())
     val state: StateFlow<SourceListUiState> = _state.asStateFlow()
 
-    private data class Filtered(val sources: List<Source>, val group: String?, val query: String)
-
     init {
         viewModelScope.launch {
-            val sourceFlow = kind.flatMapLatest { k -> container.sources.observeByKind(k) }
-            combine(sourceFlow, query, groupFilter) { list, q, group ->
-                Filtered(
-                    sources = list.filter { source ->
-                        (group == null || source.group == group) &&
-                            (q.isBlank() || source.name.contains(q, ignoreCase = true))
-                    },
-                    group = group,
-                    query = q,
-                )
-            }.combine(counts) { filtered, count -> filtered to count }
-                .combine(groups) { (filtered, count), groupList ->
-                    Quad(filtered, count, groupList)
-                }
-                .combine(detail) { quad, detailSource -> quad to detailSource }
-                .combine(confirmDelete) { (quad, detailSource), confirm ->
+            val filtered = kind.flatMapLatest { type ->
+                combine(container.sources.observeByKind(type), query, groupFilter) { list, text, group ->
                     SourceListUiState(
-                        kind = kind.value,
-                        sources = quad.filtered.sources,
-                        groups = quad.groups,
-                        groupFilter = quad.filtered.group,
-                        query = quad.filtered.query,
-                        total = quad.counts.first,
-                        enabled = quad.counts.second,
-                        detail = detailSource,
-                        confirmDelete = confirm,
+                        kind = type,
+                        sources = list.filter { (group == null || it.group == group) && it.name.contains(text, true) },
+                        groups = list.mapNotNull { it.group }.filter { it.isNotBlank() }.distinct().sorted(),
+                        groupFilter = group,
+                        query = text,
+                        total = list.size,
+                        enabled = list.count { it.enabled },
                     )
                 }
-                .collect { state -> _state.value = state }
-        }
-
-        viewModelScope.launch {
-            kind.collect { k ->
-                groups.value = container.sources.groups(k)
-                counts.value = container.sources.count(k) to container.sources.enabledCount(k)
             }
+            combine(filtered, detail, confirmDelete, error) { list, selected, pending, message ->
+                list.copy(detail = selected, confirmDelete = pending, error = message)
+            }.collect { _state.value = it }
         }
     }
 
     fun setKind(value: SourceKind) {
+        query.value = ""
         kind.value = value
         groupFilter.value = null
         _state.update { it.copy(kind = value, query = "", groupFilter = null) }
@@ -104,18 +82,28 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setGroup(value: String?) { groupFilter.value = value }
 
-    fun toggleEnabled(source: Source) {
+    private fun updateSource(action: suspend () -> Unit) {
         viewModelScope.launch {
-            container.sources.setEnabled(source.url, !source.enabled)
-            refreshCounts()
+            error.value = null
+            try {
+                action()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error.value = "状态更新失败，请重试"
+            }
         }
+    }
+
+    fun toggleEnabled(source: Source) = updateSource {
+        container.sources.setEnabled(source.url, !source.enabled)
+        if (detail.value?.url == source.url) detail.value = source.copy(enabled = !source.enabled)
     }
 
     /** 按分组批量启用（任务 5.2）：3900 条源逐条点不现实。 */
     fun setGroupEnabled(group: String, enabled: Boolean) {
-        viewModelScope.launch {
+        updateSource {
             container.sources.setGroupEnabled(group, enabled)
-            refreshCounts()
         }
     }
 
@@ -127,21 +115,10 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
 
     fun confirmDelete() {
         val target = confirmDelete.value ?: return
-        viewModelScope.launch {
+        updateSource {
             container.sources.delete(target.url)
             confirmDelete.value = null
             detail.value = null
-            groups.value = container.sources.groups(kind.value)
-            refreshCounts()
         }
     }
-
-    private fun refreshCounts() {
-        viewModelScope.launch {
-            counts.value = container.sources.count(kind.value) to
-                container.sources.enabledCount(kind.value)
-        }
-    }
-
-    private data class Quad(val filtered: Filtered, val counts: Pair<Int, Int>, val groups: List<String>)
 }

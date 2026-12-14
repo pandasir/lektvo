@@ -59,7 +59,8 @@ class PaginationEngineTest {
         val snapshot = paginated.pages.joinToString("|") { "${it.startLine}-${it.endLine}@${it.startChar}" }
         // 金标值取自 Robolectric 的排版度量（它对字宽的处理是固定的），换测试运行器或
         // 改动分页算法都需要重新登记这个基线。
-        assertEquals("0-32@0|33-39@1452", snapshot)
+        // 舒适预设，换行符包含在行尾时同样计算 8dp 段距。
+        assertEquals("0-18@0|19-37@836|38-39@1672", snapshot)
         pagesAreDeterministic((1..40).joinToString("\n") { paragraph })
     }
 

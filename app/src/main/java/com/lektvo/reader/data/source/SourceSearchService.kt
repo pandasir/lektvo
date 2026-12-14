@@ -7,8 +7,9 @@ import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.source.BookSource
 import com.lektvo.reader.domain.source.SourceBook
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import java.security.MessageDigest
 
@@ -20,6 +21,8 @@ data class SearchHit(
 )
 
 data class SearchFailure(val sourceId: String, val sourceName: String, val reason: String)
+
+data class SearchBatch(val hits: List<SearchHit>, val failure: SearchFailure? = null)
 
 data class SearchOutcome(
     val hits: List<SearchHit>,
@@ -46,6 +49,7 @@ class SourceSearchService(
 
     suspend fun search(
         query: String,
+        onBatch: (SearchBatch) -> Unit = {},
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SearchOutcome {
         val keyword = query.trim()
@@ -56,42 +60,35 @@ class SourceSearchService(
         if (selected.isEmpty()) return SearchOutcome(emptyList(), emptyList(), 0, 0)
 
         val total = selected.size
-        var done = 0
         val hits = mutableListOf<SearchHit>()
         val failures = mutableListOf<SearchFailure>()
-
-        val seenKeys = mutableSetOf<String>()
-
+        val seen = mutableSetOf<Pair<String, String>>()
         coroutineScope {
-            selected.map { source ->
-                async {
-                    try {
-                        val list = engine.search(source, keyword)
-                        synchronized(this@SourceSearchService) {
-                            list.forEach { book ->
-                                val key = "${source.url}|${book.bookUrl}"
-                                if (seenKeys.add(key)) {
-                                    hits += SearchHit(book, source.url, source.name, source.needsScript)
-                                }
-                            }
-                            done++
-                            onProgress(done, total)
+            val batches = Channel<SearchBatch>(capacity = total)
+            selected.forEach { source ->
+                launch {
+                    val batch = try {
+                        val matches = engine.search(source, keyword).map { book ->
+                            SearchHit(book, source.url, source.name, source.needsScript)
                         }
+                        SearchBatch(matches)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (error: Throwable) {
-                        synchronized(this@SourceSearchService) {
-                            failures += SearchFailure(
-                                sourceId = source.url,
-                                sourceName = source.name,
-                                reason = FailureMessages.describe(error),
-                            )
-                            done++
-                            onProgress(done, total)
-                        }
+                    } catch (error: Exception) {
+                        SearchBatch(emptyList(), SearchFailure(source.url, source.name, FailureMessages.describe(error)))
                     }
+                    batches.send(batch)
                 }
-            }.awaitAll()
+            }
+            repeat(total) { index ->
+                ensureActive()
+                val batch = batches.receive()
+                val fresh = batch.hits.filter { seen.add(it.sourceId to it.book.bookUrl) }
+                hits.addAll(fresh)
+                batch.failure?.let(failures::add)
+                onBatch(batch.copy(hits = fresh))
+                onProgress(index + 1, total)
+            }
         }
 
         return SearchOutcome(
@@ -108,6 +105,7 @@ class SourceSearchService(
     suspend fun addToShelf(hit: SearchHit): String {
         books.findIdBySourceBook(hit.sourceId, hit.book.bookUrl)?.let { return it }
 
+        if (sources.find(hit.sourceId)?.enabled != true) throw SourceFailure.MissingRule("书源已停用或删除")
         val source = sources.bookSource(hit.sourceId)
             ?: throw SourceFailure.MissingRule("书源（可能已被删除）")
         val toc = engine.toc(source, hit.book.bookUrl)
@@ -128,6 +126,7 @@ class SourceSearchService(
             sourceBookUrl = hit.book.bookUrl,
             cachedChapters = 0,
             coverUrl = toc.coverUrl ?: hit.book.coverUrl,
+            intro = hit.book.intro,
         )
         val chapters = toc.chapters.map { chapter ->
             Chapter(

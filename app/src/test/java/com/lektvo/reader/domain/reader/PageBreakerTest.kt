@@ -57,4 +57,11 @@ class PageBreakerTest {
         assertEquals(3, PageBreaker.pageOf(pages, 99))
         assertEquals(3, PageBreaker.pageOf(pages, 1000))
     }
+
+    @Test fun oversizedHeadingStillMakesProgress() {
+        val lines = listOf(LineMetrics(0f, 150f, 0, 60), LineMetrics(150f, 170f, 60, 70))
+        val pages = PageBreaker.pack(lines, 80f, 70)
+        assertEquals(listOf(0, 60), pages.map { it.startChar })
+        assertEquals(70, pages.last().endChar)
+    }
 }

@@ -2,31 +2,31 @@ package com.lektvo.reader.ui.common.theme
 
 import androidx.compose.ui.graphics.Color
 
-// ---- 品牌色：温润鼠尾草绿 + 陶土色点缀（沿用原有语义，补充完整的 M3 色调） ----
-val Sage40 = Color(0xFF3E6656)
+// ---- 品牌色：松烟绿 + 朱砂色点缀（沿用原有语义，补充完整的 M3 色调） ----
+val Sage40 = Color(0xFF30594B)
 val Sage80 = Color(0xFFA9D4BB)
 val SageContainerLight = Color(0xFFD7E8DC)
 val SageContainerDark = Color(0xFF294638)
 
-val Clay = Color(0xFF9C6B4E)
+val Clay = Color(0xFFB85442)
 val ClayContainerLight = Color(0xFFF2DDCE)
 val ClayContainerDark = Color(0xFF4A3529)
 
 // ---- 浅色：纸感 ----
-val PaperBackground = Color(0xFFF6F3EB)
-val PaperSurface = Color(0xFFFCFAF4)
+val PaperBackground = Color(0xFFF8F6F1)
+val PaperSurface = Color(0xFFFFFDF8)
 val PaperSurfaceLowest = Color(0xFFFFFFFF)
 val PaperSurfaceLow = Color(0xFFF2EEE4)
 val PaperSurfaceHigh = Color(0xFFE8E2D6)
 val PaperSurfaceHighest = Color(0xFFE2DCCE)
-val InkLight = Color(0xFF1B211D)
+val InkLight = Color(0xFF202C27)
 val InkMutedLight = Color(0xFF5B655E)
 val OutlineLight = Color(0xFFB6B2A5)
 val OutlineVariantLight = Color(0xFFDCD6C8)
 
 // ---- 深色：墨绿夜幕 ----
-val NightBackground = Color(0xFF10140F)
-val NightSurface = Color(0xFF141A15)
+val NightBackground = Color(0xFF141715)
+val NightSurface = Color(0xFF191F1B)
 val NightSurfaceLowest = Color(0xFF0A0D0A)
 val NightSurfaceLow = Color(0xFF171E19)
 val NightSurfaceHigh = Color(0xFF222A24)

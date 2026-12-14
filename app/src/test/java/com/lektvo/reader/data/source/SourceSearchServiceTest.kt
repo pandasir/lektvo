@@ -7,6 +7,7 @@ import com.lektvo.reader.data.BookFiles
 import com.lektvo.reader.data.BookRepository
 import com.lektvo.reader.data.db.LektvoDatabase
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -164,5 +165,48 @@ class SourceSearchServiceTest {
         val outcome = service.search("   ")
         assertEquals(0, outcome.usedSources)
         assertEquals(0, server.requestCount)
+    }
+
+    @Test fun rapidSourcePublishesBeforeSlowSourceAndCancellationStopsDelivery() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path.orEmpty().startsWith("/slow")) release.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                return MockResponse().setBody(sample("search.html"))
+            }
+        }
+        import(sourceJson("fast", "/fast"), sourceJson("slow", "/slow"))
+        val batches = mutableListOf<SearchBatch>()
+        val job = launch {
+            service.search("斗破", onBatch = {
+                batches.add(it)
+                coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+                release.countDown()
+            })
+        }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals("fast", batches.single().hits.first().sourceName)
+    }
+
+    @Test fun limitAndTimeoutAreReported() = runTest {
+        route()
+        import(*(1..31).map { sourceJson("s$it", "/searchBad") }.toTypedArray())
+        val outcome = service.search("三国")
+        assertTrue(outcome.truncated)
+        assertEquals(30, outcome.usedSources)
+        assertEquals(30, outcome.failures.size)
+        assertTrue(FailureMessages.describe(java.net.SocketTimeoutException()).isNotBlank())
+    }
+
+    @Test fun groupByKnownTitleAndAuthorOnly() {
+        fun hit(source: String, page: String, author: String?) = SearchHit(
+            com.lektvo.reader.domain.source.SourceBook(source, " 三国 ", author, page), source, source, false,
+        )
+        val first = hit("甲", "1", "罗")
+        val groups = com.lektvo.reader.ui.source.groupedHits(listOf(first, first,
+            hit("乙", "1", " 罗"), hit("甲", "2", "罗"), hit("乙", "2", "陈"),
+            hit("甲", "3", null), hit("乙", "3", null)), "三国", true)
+        assertEquals(listOf(3, 1, 1, 1), groups.map { it.size })
     }
 }

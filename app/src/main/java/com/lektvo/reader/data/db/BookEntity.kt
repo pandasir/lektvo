@@ -19,4 +19,7 @@ data class BookEntity(
     val sourceBookUrl: String? = null,
     @ColumnInfo(defaultValue = "0") val cachedChapters: Int = 0,
     val coverUrl: String? = null,
+    val intro: String? = null,
+    val coverTemplate: String? = null,
+    val coverMode: String? = null,
 )

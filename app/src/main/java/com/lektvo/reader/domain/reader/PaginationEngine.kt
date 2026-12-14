@@ -27,25 +27,16 @@ class PaginationEngine {
         /** 章节标题相对正文的放大倍数 */
         const val TITLE_SCALE = 1.35f
 
-        /** 标题下方的额外留白（dp），叠在段后间距之上 */
-        const val TITLE_EXTRA_GAP_DP = 14f
-
-        /** 标题只处理合理长度的一行，太长的多半是正文而不是标题 */
-        private const val MAX_TITLE_CHARS = 40
-
-        /**
-         * 章节正文的第一行是否就是目录里的章节标题。
-         * 是的话才把它当标题排（放大、加粗、居中），否则正文首段保持原样。
-         */
         private fun startsWithTitle(chapterText: String, title: String?): Boolean {
             if (title.isNullOrBlank()) return false
-            val first = chapterText.replace("\r\n", "\n").split('\n')
+            val first = chapterText.lineSequence()
                 .firstOrNull { it.isNotBlank() }?.trim() ?: return false
             val normalizedTitle = title.filterNot { it.isWhitespace() }
             val normalizedFirst = first.filterNot { it.isWhitespace() }
             if (normalizedTitle.isEmpty() || normalizedFirst.isEmpty()) return false
-            if (normalizedFirst.length > MAX_TITLE_CHARS) return false
-            return normalizedFirst == normalizedTitle
+            return normalizedFirst == normalizedTitle ||
+                (normalizedTitle.matches(Regex("第[0-9]+节")) && normalizedFirst.length < 70 &&
+                    normalizedFirst.contains(Regex("^第[零一二三四五六七八九十百千万0-9]+[章节回卷]")))
         }
 
         /**
@@ -68,7 +59,7 @@ class PaginationEngine {
                 lineHeight: Int,
                 fm: Paint.FontMetricsInt,
             ) {
-                val lastLineOfParagraph = end >= text.length || text[end] == '\n'
+                val lastLineOfParagraph = end >= text.length || text[end] == '\n' || (end > 0 && text[end - 1] == '\n')
                 if (!lastLineOfParagraph || extraPx <= 0) return
                 fm.descent = baseDescent + extraPx
                 fm.bottom = baseBottom + extraPx
@@ -95,7 +86,8 @@ class PaginationEngine {
         title: String? = null,
     ): ChapterLayout {
         val hasTitle = startsWithTitle(chapterText, title)
-        val full = DisplayText.from(chapterText, settings.indentChars, indentFirstParagraph = !hasTitle)
+        val body = DisplayText.from(chapterText, settings.indentChars, indentFirstParagraph = !hasTitle)
+        val full = if (!hasTitle && !title.isNullOrBlank()) body.withHeading(title) else body
         val partial = maxChars != null && full.text.length > maxChars
         val display = if (partial) truncateAtParagraph(full, maxChars!!) else full
 
@@ -109,12 +101,13 @@ class PaginationEngine {
         }
 
         // 标题段：正文首段就是章节标题时，居中、加粗、放大，并在下方多留一点空白
-        val titleEnd = if (hasTitle) {
+        val titleEnd = if (!title.isNullOrBlank()) {
             display.text.indexOf('\n').let { if (it < 0) display.text.length else it }
         } else {
             -1
         }
 
+        val decoration = if (pageHeight > 260 * density && titleEnd > 0 && titleEnd < 70) 38f * density else 0f
         val baseMetrics = Paint.FontMetricsInt().also { paint.getFontMetricsInt(it) }
         val spanned = SpannableString(display.text).apply {
             val extra = settings.paragraphSpacingDp * density
@@ -135,7 +128,7 @@ class PaginationEngine {
                     val end = if (newline < 0) length else newline
                     if (end > start) {
                         val gap = if (start == 0 && titleEnd > 0) {
-                            extra + TITLE_EXTRA_GAP_DP * density
+                            extra + decoration
                         } else {
                             extra
                         }
@@ -186,6 +179,10 @@ class PaginationEngine {
             horizontalPaddingPx = settings.horizontalPaddingDp * density,
             verticalPaddingPx = settings.verticalPaddingDp * density,
             partial = partial,
+            sealCenter = if (decoration > 0) {
+                layout.getLineBottom(layout.getLineForOffset(titleEnd - 1)) - decoration * .65f
+            } else null,
+            density = density,
         )
     }
 
@@ -228,7 +225,7 @@ class PaginationEngine {
 
     private fun truncateAtParagraph(display: DisplayText, maxChars: Int): DisplayText {
         val cut = display.text.lastIndexOf('\n', maxChars.coerceAtMost(display.text.length - 1))
-        val end = if (cut <= 0) maxChars.coerceAtMost(display.text.length) else cut
+        val end = if (cut < maxChars / 2) maxChars.coerceAtMost(display.text.length) else cut
         return DisplayText(
             text = display.text.substring(0, end),
             sourceIndex = display.sourceIndex.copyOf(end),

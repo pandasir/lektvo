@@ -11,8 +11,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+
+internal val SearchHit.identity get() = sourceId to book.bookUrl
+
+internal fun groupedHits(hits: List<SearchHit>, query: String, relevant: Boolean): List<List<SearchHit>> {
+    val groups = hits.distinctBy { it.identity }.groupBy { hit ->
+        val title = hit.book.name.trim()
+        val author = hit.book.author.orEmpty().trim()
+        if (title.isEmpty() || author.isEmpty()) Triple(false, hit.sourceId, hit.book.bookUrl)
+        else Triple(true, title, author)
+    }.values.toList()
+    return if (relevant) groups.sortedByDescending { it.first().book.name.trim() == query.trim() } else groups
+}
 
 data class SearchUiState(
+    val submitted: String = "",
     val query: String = "",
     val running: Boolean = false,
     val done: Int = 0,
@@ -39,17 +53,25 @@ class SourceSearchViewModel(private val container: AppContainer) : ViewModel() {
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    private var activeSearch: kotlinx.coroutines.Job? = null
+
     fun search() {
         val query = _state.value.query.trim()
-        if (query.isEmpty() || _state.value.running) return
+        if (query.isEmpty()) return
+        activeSearch?.cancel()
         _state.update {
-            it.copy(running = true, done = 0, total = 0, hits = emptyList(), failures = emptyList(), error = null)
+            it.copy(submitted = query, running = true, done = 0, total = 0, hits = emptyList(), failures = emptyList(), error = null)
         }
-        viewModelScope.launch {
+        activeSearch = viewModelScope.launch {
             try {
-                val outcome: SearchOutcome = container.search.search(query) { done, total ->
+                val outcome: SearchOutcome = container.search.search(query, onBatch = { batch ->
+                    if (isActive) _state.update { current ->
+                        current.copy(hits = current.hits + batch.hits, failures = current.failures + listOfNotNull(batch.failure))
+                    }
+                }) { done, total ->
                     _state.update { it.copy(done = done, total = total) }
                 }
+                if (!isActive) return@launch
                 _state.update {
                     it.copy(
                         running = false,

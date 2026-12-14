@@ -53,6 +53,7 @@ fun RssFeedScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    val positions = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -120,7 +121,7 @@ fun RssFeedScreen(
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = viewModel::clearError) { Text("知道了") }
+                    IconButton(onClick = viewModel::refresh) { Text("重试") }
                 }
             }
 
@@ -142,7 +143,7 @@ fun RssFeedScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(Spacing.xl),
                 )
-            } else {
+            } else positions.SaveableStateProvider(state.selectedCategory) {
                 LazyColumn(
                     contentPadding = PaddingValues(
                         start = Spacing.xl, end = Spacing.xl, top = Spacing.sm, bottom = Spacing.xxxl,

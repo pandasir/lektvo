@@ -50,9 +50,19 @@ class RssViewModel(
         }
     }
 
+    private var refreshJob: kotlinx.coroutines.Job? = null
+    private val pages = mutableMapOf<Int, List<Article>>()
+    private var stored = emptyList<Article>()
+
+    private fun articles(index: Int): List<Article> {
+        val cached = pages[index] ?: return if (_state.value.categories.size <= 1) stored else emptyList()
+        val known = stored.associateBy { it.url }
+        return cached.map { known[it.url] ?: it }
+    }
+
     fun selectCategory(index: Int) {
         if (index == _state.value.selectedCategory) return
-        _state.update { it.copy(selectedCategory = index) }
+        _state.update { it.copy(selectedCategory = index, articles = articles(index)) }
         refresh()
     }
 
@@ -61,10 +71,13 @@ class RssViewModel(
         val source = current.source ?: return
         val category = current.categories.getOrNull(current.selectedCategory) ?: return
         _state.update { it.copy(refreshing = true, error = null) }
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             try {
-                container.rss.refresh(source, category.url)
-                _state.update { it.copy(refreshing = false, loading = false) }
+                val rows = container.rss.refresh(source, category.url)
+                if (current.selectedCategory != _state.value.selectedCategory) return@launch
+                pages[current.selectedCategory] = rows.distinctBy { it.url }
+                _state.update { it.copy(refreshing = false, loading = false, articles = articles(it.selectedCategory)) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -89,7 +102,8 @@ class RssViewModel(
     private fun observe(sourceId: String) {
         viewModelScope.launch {
             container.rss.observe(sourceId).collect { list ->
-                _state.update { it.copy(articles = list, loading = false) }
+                stored = list
+                _state.update { it.copy(articles = articles(it.selectedCategory), loading = false) }
             }
         }
     }

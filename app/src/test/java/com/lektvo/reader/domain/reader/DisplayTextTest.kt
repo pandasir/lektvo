@@ -58,4 +58,11 @@ class DisplayTextTest {
         assertEquals(lastParagraphStart, display.sourceOf(lastDisplayStart))
         assertEquals(chapter.length - 1, display.sourceOf(display.text.length - 1))
     }
+
+    @Test fun headingAndCrLfKeepSourceIndices() {
+        val text = DisplayText.from("甲\r\n乙", 0).withHeading("第一回")
+        assertEquals(0, text.sourceOf(0))
+        assertEquals(3, text.sourceOf(text.text.indexOf('乙')))
+        assertEquals(0, text.displayOf(0))
+    }
 }

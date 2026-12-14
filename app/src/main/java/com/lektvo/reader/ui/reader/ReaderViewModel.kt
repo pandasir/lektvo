@@ -4,6 +4,8 @@ import androidx.collection.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lektvo.reader.AppContainer
+import com.lektvo.reader.data.source.BookPreview
+import com.lektvo.reader.data.source.FailureMessages
 import com.lektvo.reader.domain.model.Book
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.reader.FlipMode
@@ -14,8 +16,8 @@ import com.lektvo.reader.domain.reader.Paginated
 import com.lektvo.reader.domain.reader.PaginationEngine
 import com.lektvo.reader.domain.reader.ReaderSettings
 import com.lektvo.reader.domain.reader.ReaderTheme
-import com.lektvo.reader.data.source.FailureMessages
 import com.lektvo.reader.domain.source.ChapterLocator
+import com.lektvo.reader.domain.source.SourceBook
 import android.graphics.Typeface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,6 +37,8 @@ data class ReaderUiState(
     val chapterTitle: String = "",
     val paginated: Paginated? = null,
     val pageIndex: Int = 0,
+    /** 分页模式的阅读位置。重排时保留原章偏移，实际翻页时移到新一页的页首。 */
+    val pageSourceOffset: Int = 0,
     val settings: ReaderSettings = ReaderSettings(),
     val controlsVisible: Boolean = false,
     val tocOpen: Boolean = false,
@@ -45,6 +49,10 @@ data class ReaderUiState(
     val scrollSourceOffset: Int = 0,
     /** 章节加载失败的可读原因；非空时正文区显示错误卡片（任务 6.7）。 */
     val chapterError: String? = null,
+    val previewTitle: String? = null,
+    val addingPreview: Boolean = false,
+    val addedBookId: String? = null,
+    val addPreviewError: String? = null,
 ) {
     val pageCount: Int get() = paginated?.pageCount ?: 0
     val progressPercent: Float
@@ -53,11 +61,7 @@ data class ReaderUiState(
             val total = book?.totalChars ?: 0
             if (total > 0) {
                 val before = chapters.take(chapterIndex).sumOf { it.charCount }
-                val within = if (settings.flipMode == FlipMode.SCROLL) {
-                    scrollSourceOffset
-                } else {
-                    paginated.pages.getOrNull(pageIndex)?.startSource ?: 0
-                }
+                val within = currentSourceOffset()
                 return ((before + within).toFloat() / total).coerceIn(0f, 1f)
             }
             if (chapters.isEmpty()) return 0f
@@ -74,14 +78,18 @@ data class ReaderUiState(
     val canGoNext: Boolean get() = chapterIndex < chapters.lastIndex || pageIndex < pageCount - 1
 }
 
-class ReaderViewModel(
+class ReaderViewModel private constructor(
     private val container: AppContainer,
-    private val bookId: String,
+    private val bookId: String?,
+    private val previewBook: SourceBook?,
 ) : ViewModel() {
+    constructor(container: AppContainer, bookId: String) : this(container, bookId, null)
+    constructor(container: AppContainer, previewBook: SourceBook) : this(container, null, previewBook)
 
-    private val _state = MutableStateFlow(ReaderUiState())
+    private val _state = MutableStateFlow(ReaderUiState(previewTitle = previewBook?.name))
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
+    private var preview: BookPreview? = null
     private val engine = PaginationEngine()
     private val layoutCache = LruCache<String, ChapterLayout>(3)
     private val song by lazy { container.appContext.resources.getFont(com.lektvo.reader.R.font.source_han_serif) }
@@ -109,6 +117,11 @@ class ReaderViewModel(
         viewModelScope.launch {
             val settings = container.settings.readerSettings.first()
             _state.update { it.copy(settings = settings) }
+            if (previewBook != null) {
+                loadPreview(previewBook)
+                return@launch
+            }
+            val bookId = requireNotNull(bookId)
             val book = container.books.find(bookId)
             val chapters = container.books.chapters(bookId)
             val progress = container.books.progress(bookId)
@@ -167,6 +180,43 @@ class ReaderViewModel(
         }
     }
 
+    private suspend fun loadPreview(result: SourceBook) {
+        val loaded = try {
+            container.search.loadPreview(result)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            _state.update {
+                it.copy(loading = false, chapterError = "目录加载失败：${FailureMessages.describe(failure)}")
+            }
+            return
+        }
+        preview = loaded
+        _state.update { it.copy(book = loaded.book, chapters = loaded.chapters) }
+        loadChapter(0, 0)
+    }
+
+    fun addPreviewToShelf() {
+        val loaded = preview ?: return
+        val current = _state.value
+        if (current.addingPreview || current.addedBookId != null || current.paginated == null) return
+        _state.update { it.copy(addingPreview = true, addPreviewError = null) }
+        viewModelScope.launch {
+            try {
+                val id = container.search.addToShelf(loaded, current.chapterIndex, current.currentSourceOffset())
+                _state.update { it.copy(addingPreview = false, addedBookId = id) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.update {
+                    it.copy(addingPreview = false, addPreviewError = "加入书架失败：${FailureMessages.describe(failure)}")
+                }
+            }
+        }
+    }
+
+    fun clearAddPreviewError() = _state.update { it.copy(addPreviewError = null) }
+
     fun onViewport(width: Int, height: Int, density: Float, scaledDensity: Float) {
         if (width == viewportWidth && height == viewportHeight && density == this.density && scaledDensity == this.scaledDensity) return
         viewportWidth = width
@@ -212,7 +262,7 @@ class ReaderViewModel(
 
         loadJob = viewModelScope.launch {
             val text = try {
-                withContext(Dispatchers.IO) { container.contentSource.load(chapter) }
+                withContext(Dispatchers.IO) { loadText(chapter) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -289,10 +339,7 @@ class ReaderViewModel(
         val resolvedPageIndex = if (goToLastPage) {
             (paginated.pageCount - 1).coerceAtLeast(0)
         } else {
-            PageBreaker.pageOf(
-                paginated.pages,
-                paginated.displayText.displayOf(targetSourceOffset),
-            )
+            PageBreaker.pageOfSource(paginated.pages, targetSourceOffset)
         }
         val resolvedScrollOffset = if (goToLastPage) {
             // 用正文末尾后的偏移定位到滚动区域底部，首屏绘制后会换成实际可见位置。
@@ -300,12 +347,18 @@ class ReaderViewModel(
         } else {
             targetSourceOffset
         }
+        val resolvedPageOffset = if (goToLastPage) {
+            paginated.pages.getOrNull(resolvedPageIndex)?.startSource ?: 0
+        } else {
+            targetSourceOffset.coerceIn(0, paginated.displayText.sourceOf(paginated.displayText.text.length))
+        }
         _state.update {
             it.copy(
                 chapterIndex = index,
                 chapterTitle = chapter.title,
                 paginated = paginated,
                 pageIndex = resolvedPageIndex,
+                pageSourceOffset = resolvedPageOffset,
                 // 滚动模式靠它恢复位置；不写的话重新进入会停在章首
                 scrollSourceOffset = resolvedScrollOffset,
                 loading = false,
@@ -317,12 +370,15 @@ class ReaderViewModel(
     private fun cacheKey(ordinal: Int, settings: ReaderSettings): String =
         "$ordinal:${settings.configHash()}:$viewportWidth:$viewportHeight:$density:$scaledDensity"
 
+    private suspend fun loadText(chapter: Chapter): String =
+        preview?.loadChapter?.invoke(chapter) ?: container.contentSource.load(chapter)
+
     private fun prefetch(chapter: Chapter?, settings: ReaderSettings) {
         if (chapter == null) return
         val key = cacheKey(chapter.ordinal, settings)
         if (layoutCache[key] != null) return
         viewModelScope.launch {
-            val text = runCatching { withContext(Dispatchers.IO) { container.contentSource.load(chapter) } }
+            val text = runCatching { withContext(Dispatchers.IO) { loadText(chapter) } }
                 .getOrNull() ?: return@launch
             val layout = withContext(Dispatchers.Default) {
                 engine.layout(
@@ -362,7 +418,8 @@ class ReaderViewModel(
         return when {
             // 滚动模式没有「页」的概念：滚到底就是下一章
             !scrolling && current.pageIndex < paginated.pageCount - 1 -> {
-                _state.update { it.copy(pageIndex = it.pageIndex + 1, boundaryHint = null) }
+                val page = paginated.pages[current.pageIndex + 1]
+                _state.update { it.copy(pageIndex = page.index, pageSourceOffset = page.startSource, boundaryHint = null) }
                 scheduleSave()
                 true
             }
@@ -385,7 +442,8 @@ class ReaderViewModel(
         return when {
             // 滚动模式的 pageIndex 不跟随滚动，不能拿它判断是否在章首
             !scrolling && current.pageIndex > 0 -> {
-                _state.update { it.copy(pageIndex = it.pageIndex - 1, boundaryHint = null) }
+                val page = paginated.pages[current.pageIndex - 1]
+                _state.update { it.copy(pageIndex = page.index, pageSourceOffset = page.startSource, boundaryHint = null) }
                 scheduleSave()
                 true
             }
@@ -463,6 +521,7 @@ class ReaderViewModel(
     // ------------------------------------------------------------ 进度
 
     private fun scheduleSave(immediate: Boolean = false) {
+        if (bookId == null) return
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             if (!immediate) delay(300)
@@ -471,6 +530,7 @@ class ReaderViewModel(
     }
 
     suspend fun persistProgress() {
+        val bookId = bookId ?: return
         val current = _state.value
         if (current.paginated == null) return
         container.books.saveProgress(
@@ -484,7 +544,13 @@ class ReaderViewModel(
     /** 失败后重试当前章：清掉错误并重新抓取（任务 6.7）。 */
     fun retryChapter() {
         val current = _state.value
-        if (current.chapters.isEmpty()) return
+        if (current.chapters.isEmpty()) {
+            val result = previewBook ?: return
+            if (current.loading) return
+            _state.update { it.copy(chapterError = null, loading = true) }
+            viewModelScope.launch { loadPreview(result) }
+            return
+        }
         _state.update { it.copy(chapterError = null, loading = true) }
         loadChapter(current.chapterIndex, restoreTarget(), useCache = false)
     }
@@ -497,17 +563,18 @@ class ReaderViewModel(
     }
 
     fun onStop() {
+        if (bookId == null) return
         // 用应用级作用域：退出阅读器时 ViewModel 会被立刻清掉，viewModelScope 里的写入会被取消
         container.appScope.launch { persistProgress() }
     }
 }
 
-/** 当前阅读位置（原章字符偏移）：滚动模式看滚动位置，分页模式看当前页起点。 */
+/** 当前阅读位置（原章字符偏移）。 */
 private fun ReaderUiState.currentSourceOffset(): Int =
     if (settings.flipMode == FlipMode.SCROLL) {
         scrollSourceOffset
     } else {
-        paginated?.pages?.getOrNull(pageIndex)?.startSource ?: 0
+        pageSourceOffset
     }
 
 private const val LARGE_CHAPTER_CHARS = 20_000

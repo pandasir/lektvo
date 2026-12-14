@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lektvo.reader.data.source.SearchHit
 import com.lektvo.reader.ui.common.BookCover
@@ -30,6 +31,7 @@ fun SourceSearchScreen(
     onManage: () -> Unit,
     onImport: () -> Unit,
     onOpenBook: (String) -> Unit,
+    onPreviewBook: (SearchHit) -> Unit,
     viewModel: SourceSearchViewModel = containerViewModel { SourceSearchViewModel(it) },
     sources: SourceListViewModel = containerViewModel { SourceListViewModel(it) },
 ) {
@@ -99,11 +101,22 @@ fun SourceSearchScreen(
                         val existing = added[source.identity]
                         ListItem(
                             headlineContent = { Text(source.sourceName + if (source.needsScript) " · 需脚本" else "") },
-                            supportingContent = { Text(source.book.bookUrl) },
-                            trailingContent = {
-                                TextButton(enabled = state.addingKey == null, onClick = {
-                                    if (existing != null) onOpenBook(existing) else viewModel.addToShelf(source)
-                                }) { Text(if (existing != null) "已在书架 · 打开" else "加入书架") }
+                            supportingContent = {
+                                Column {
+                                    Text(source.book.bookUrl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        if (existing != null) {
+                                            TextButton(onClick = { onOpenBook(existing) }) { Text("已在书架 · 打开") }
+                                        } else {
+                                            TextButton(enabled = state.addingKey == null, onClick = { onPreviewBook(source) }) {
+                                                Text("试读")
+                                            }
+                                            TextButton(enabled = state.addingKey == null, onClick = { viewModel.addToShelf(source) }) {
+                                                Text("加入书架")
+                                            }
+                                        }
+                                    }
+                                }
                             },
                         )
                     }

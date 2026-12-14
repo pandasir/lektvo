@@ -9,7 +9,6 @@ import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.model.ReadingProgress
 import com.lektvo.reader.domain.model.ShelfItem
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
@@ -78,12 +77,29 @@ class BookRepository(
     /**
      * 网络书入库：章节来自源站目录，没有文件偏移，统一记为 -1（见 design.md D2）。
      */
-    suspend fun insertRemoteBook(book: Book, chapters: List<Chapter>) {
+    suspend fun insertRemoteBook(
+        book: Book,
+        chapters: List<Chapter>,
+        chapterIndex: Int? = null,
+        charOffset: Int = 0,
+    ) {
         require(book.sourceId != null) { "network book needs sourceId" }
-        insertBook(
-            book = book.copy(cachedChapters = 0),
-            chapters = chapters.map { it.copy(byteStart = -1, byteLength = -1) },
+        val initialChapter = chapterIndex?.let { chapters[it] }
+        val saved = book.copy(
+            cachedChapters = 0,
+            lastOpenedAt = if (initialChapter != null) System.currentTimeMillis() else book.lastOpenedAt,
         )
+        db.withTransaction {
+            if (bookDao.insert(saved.toEntity()) == -1L) {
+                val existing = bookDao.findById(book.id)
+                check(existing?.sourceId == book.sourceId && existing?.sourceBookUrl == book.sourceBookUrl)
+                return@withTransaction
+            }
+            chapterDao.insertAll(chapters.map { it.copy(byteStart = -1, byteLength = -1).toEntity() })
+            if (chapterIndex != null) {
+                saveProgress(book.id, chapterIndex, charOffset, initialChapter?.remoteUrl)
+            }
+        }
     }
 
     /**

@@ -67,6 +67,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -92,6 +94,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -109,6 +112,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -127,7 +131,6 @@ import com.lektvo.reader.ui.common.CircleIconButton
 import com.lektvo.reader.ui.common.SegmentedPills
 import com.lektvo.reader.ui.common.SettingRow
 import com.lektvo.reader.ui.common.SheetHeader
-import com.lektvo.reader.ui.common.containerViewModel
 import com.lektvo.reader.ui.common.theme.Motion
 import com.lektvo.reader.ui.common.theme.Spacing
 import kotlinx.coroutines.CoroutineScope
@@ -146,14 +149,25 @@ private object ReaderHints {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
-    bookId: String,
+    viewModel: ReaderViewModel,
     onBack: () -> Unit,
-    onDetails: () -> Unit,
-    selectedChapter: Int?,
-    onConsumed: () -> Unit,
-    viewModel: ReaderViewModel = containerViewModel { ReaderViewModel(it, bookId) },
+    onDetails: (() -> Unit)? = null,
+    selectedChapter: Int? = null,
+    onConsumed: () -> Unit = {},
+    onPreviewAdded: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val addPreview = if (state.previewTitle != null) viewModel::addPreviewToShelf else null
+    LaunchedEffect(state.addedBookId) {
+        state.addedBookId?.let(onPreviewAdded)
+    }
+    LaunchedEffect(state.addPreviewError) {
+        state.addPreviewError?.let {
+            snackbar.showSnackbar(it)
+            viewModel.clearAddPreviewError()
+        }
+    }
     LaunchedEffect(selectedChapter, state.chapters.size) {
         if (selectedChapter != null && selectedChapter in state.chapters.indices) {
             viewModel.jumpToChapter(selectedChapter)
@@ -281,7 +295,15 @@ fun ReaderScreen(
                     }
                 },
         ) {
-            if (state.settings.pageInfo) {
+            if (addPreview != null) {
+                // 保留正文视口，避免打开菜单时重新分页。
+                val headerModifier = if (state.controlsVisible) {
+                    Modifier.alpha(0f).clearAndSetSemantics { }
+                } else {
+                    Modifier
+                }
+                ReaderTopBar(state, palette, onBack, headerModifier, addPreview)
+            } else if (state.settings.pageInfo) {
                 PageHeader(
                     title = state.book?.title.orEmpty(),
                     percent = state.progressPercent,
@@ -315,7 +337,8 @@ fun ReaderScreen(
                                     onRetry = { viewModel.retryChapter() },
                                 )
                             } else {
-                                Text("正在排版…", color = palette.secondary)
+                                val message = if (addPreview != null && state.chapters.isEmpty()) "正在加载目录…" else "正在排版…"
+                                Text(message, color = palette.secondary)
                             }
                         }
 
@@ -353,6 +376,7 @@ fun ReaderScreen(
                 state = state,
                 palette = palette,
                 onBack = onBack,
+                onAddPreview = addPreview,
                 onToc = viewModel::openToc,
                 onSettings = { tab ->
                     settingsTab = tab
@@ -408,6 +432,9 @@ fun ReaderScreen(
                 onDismiss = viewModel::closeToc,
             )
         }
+        if (addPreview != null) {
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        }
     }
 
     if (state.settingsOpen) {
@@ -417,7 +444,7 @@ fun ReaderScreen(
             tab = settingsTab,
             onTabChange = { settingsTab = it },
             viewModel = viewModel,
-            onDetails = { viewModel.closeSettings(); onDetails() },
+            onDetails = onDetails?.let { open -> { viewModel.closeSettings(); open() } },
             onDismiss = viewModel::closeSettings,
         )
     }
@@ -822,6 +849,7 @@ private fun ReaderControls(
     state: ReaderUiState,
     palette: ReaderPalette,
     onBack: () -> Unit,
+    onAddPreview: (() -> Unit)?,
     onToc: () -> Unit,
     onSettings: (Int) -> Unit,
     onNight: () -> Unit,
@@ -846,7 +874,7 @@ private fun ReaderControls(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            ReaderTopBar(state = state, palette = palette, onBack = onBack)
+            ReaderTopBar(state, palette, onBack, Modifier.statusBarsPadding(), onAddPreview)
             ReaderBottomBar(
                 state = state,
                 palette = palette,
@@ -866,12 +894,13 @@ private fun ReaderTopBar(
     state: ReaderUiState,
     palette: ReaderPalette,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onAddPreview: (() -> Unit)? = null,
 ) {
-    Surface(color = palette.surface) {
+    Surface(modifier = modifier, color = palette.surface) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
                 .padding(horizontal = Spacing.md, vertical = Spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -885,19 +914,29 @@ private fun ReaderTopBar(
             Spacer(Modifier.width(Spacing.md))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = state.book?.title ?: "",
+                    text = state.book?.title ?: state.previewTitle.orEmpty(),
                     color = palette.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = state.chapterTitle,
+                    text = if (state.previewTitle == null) state.chapterTitle else {
+                        if (state.chapterTitle.isEmpty()) "试读" else "试读 · ${state.chapterTitle}"
+                    },
                     color = palette.secondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall,
                 )
+            }
+            if (onAddPreview != null) {
+                TextButton(
+                    onClick = onAddPreview,
+                    enabled = state.paginated != null && !state.addingPreview && state.addedBookId == null,
+                ) {
+                    Text(if (state.addingPreview) "加入中…" else "加入书架")
+                }
             }
         }
     }
@@ -1243,7 +1282,7 @@ private fun ReaderSettingsSheet(
     palette: ReaderPalette,
     tab: Int,
     onTabChange: (Int) -> Unit,
-    onDetails: () -> Unit,
+    onDetails: (() -> Unit)?,
     viewModel: ReaderViewModel,
     onDismiss: () -> Unit,
 ) {
@@ -1286,7 +1325,7 @@ private fun ReaderSettingsSheet(
                     0 -> TypesettingTab(state, palette, viewModel)
                     1 -> AppearanceTab(state, palette, viewModel)
                     else -> Column {
-                        TextButton(onClick = onDetails) { Text("书籍详情", color = palette.accent) }
+                        if (onDetails != null) TextButton(onClick = onDetails) { Text("书籍详情", color = palette.accent) }
                         FlipTab(state, palette, viewModel)
                     }
                 }

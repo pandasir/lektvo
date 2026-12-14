@@ -72,4 +72,10 @@ object PageBreaker {
         }
         return pages.lastIndex
     }
+
+    /** 用原文章内偏移恢复页码，避免段落换行和段首缩进映射到同一偏移时退到上一页。 */
+    fun pageOfSource(pages: List<PageSpec>, sourceOffset: Int): Int {
+        if (sourceOffset <= 0) return 0
+        return pages.indexOfLast { it.startSource <= sourceOffset }.coerceAtLeast(0)
+    }
 }

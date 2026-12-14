@@ -20,6 +20,12 @@ data class SearchHit(
     val needsScript: Boolean,
 )
 
+class BookPreview(
+    val book: Book,
+    val chapters: List<Chapter>,
+    val loadChapter: suspend (Chapter) -> String,
+)
+
 data class SearchFailure(val sourceId: String, val sourceName: String, val reason: String)
 
 data class SearchBatch(val hits: List<SearchHit>, val failure: SearchFailure? = null)
@@ -104,29 +110,39 @@ class SourceSearchService(
      */
     suspend fun addToShelf(hit: SearchHit): String {
         books.findIdBySourceBook(hit.sourceId, hit.book.bookUrl)?.let { return it }
+        return addToShelf(loadPreview(hit.book.copy(sourceUrl = hit.sourceId)))
+    }
 
-        if (sources.find(hit.sourceId)?.enabled != true) throw SourceFailure.MissingRule("书源已停用或删除")
-        val source = sources.bookSource(hit.sourceId)
+    suspend fun addToShelf(preview: BookPreview, chapterIndex: Int? = null, charOffset: Int = 0): String {
+        val book = preview.book
+        books.findIdBySourceBook(requireNotNull(book.sourceId), requireNotNull(book.sourceBookUrl))?.let { return it }
+        books.insertRemoteBook(book, preview.chapters, chapterIndex, charOffset)
+        return book.id
+    }
+
+    suspend fun loadPreview(result: SourceBook): BookPreview {
+        if (sources.find(result.sourceUrl)?.enabled != true) throw SourceFailure.MissingRule("书源已停用或删除")
+        val source = sources.bookSource(result.sourceUrl)
             ?: throw SourceFailure.MissingRule("书源（可能已被删除）")
-        val toc = engine.toc(source, hit.book.bookUrl)
+        val toc = engine.toc(source, result.bookUrl)
         if (toc.chapters.isEmpty()) throw SourceFailure.NoMatch("目录列表")
 
-        val bookId = bookIdOf(hit.sourceId, hit.book.bookUrl)
+        val bookId = bookIdOf(result.sourceUrl, result.bookUrl)
         val book = Book(
             id = bookId,
-            title = hit.book.name,
-            author = hit.book.author,
+            title = result.name,
+            author = result.author,
             sourceFileName = "",
             encoding = TextEncoding.UTF8,
             totalChars = 0,
             chapterCount = toc.chapters.size,
             createdAt = System.currentTimeMillis(),
             lastOpenedAt = null,
-            sourceId = hit.sourceId,
-            sourceBookUrl = hit.book.bookUrl,
+            sourceId = result.sourceUrl,
+            sourceBookUrl = result.bookUrl,
             cachedChapters = 0,
-            coverUrl = toc.coverUrl ?: hit.book.coverUrl,
-            intro = hit.book.intro,
+            coverUrl = toc.coverUrl ?: result.coverUrl,
+            intro = result.intro,
         )
         val chapters = toc.chapters.map { chapter ->
             Chapter(
@@ -139,8 +155,10 @@ class SourceSearchService(
                 remoteUrl = chapter.url,
             )
         }
-        books.insertRemoteBook(book, chapters)
-        return bookId
+        return BookPreview(book, chapters) { chapter ->
+            if (source.needsScript) throw SourceFailure.ScriptRequired()
+            engine.content(source, requireNotNull(chapter.remoteUrl))
+        }
     }
 
     /** 书 id：源 + 书页地址的哈希，稳定且不与本地书的「内容哈希」冲突。 */

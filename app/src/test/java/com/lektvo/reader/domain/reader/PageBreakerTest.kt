@@ -58,6 +58,22 @@ class PageBreakerTest {
         assertEquals(3, PageBreaker.pageOf(pages, 1000))
     }
 
+    @Test
+    fun sourceOffsetAtParagraphPageBreakRestoresThatPage() {
+        val display = DisplayText.from("第一段\n\n第二段")
+        val secondPageStart = display.text.indexOf('\n') + 1
+        val pages = PageBreaker.pack(
+            listOf(LineMetrics(0f, 20f, 0, secondPageStart), LineMetrics(20f, 40f, secondPageStart, display.text.length)),
+            pageHeight = 20f,
+            textLength = display.text.length,
+        ).map { page -> page.copy(startSource = display.sourceOf(page.startChar)) }
+
+        val offset = pages[1].startSource
+        assertEquals(0, PageBreaker.pageOf(pages, display.displayOf(offset)))
+        assertEquals(1, PageBreaker.pageOfSource(pages, offset))
+        assertEquals(0, PageBreaker.pageOfSource(pages, 0))
+    }
+
     @Test fun oversizedHeadingStillMakesProgress() {
         val lines = listOf(LineMetrics(0f, 150f, 0, 60), LineMetrics(150f, 170f, 60, 70))
         val pages = PageBreaker.pack(lines, 80f, 70)

@@ -27,10 +27,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.navigation.toRoute
+import com.lektvo.reader.domain.source.SourceBook
 import com.lektvo.reader.ui.bookshelf.BookshelfScreen
+import com.lektvo.reader.ui.common.containerViewModel
 import com.lektvo.reader.ui.common.theme.Motion
 import com.lektvo.reader.ui.import.ImportScreen
 import com.lektvo.reader.ui.reader.ReaderScreen
+import com.lektvo.reader.ui.reader.ReaderViewModel
 import com.lektvo.reader.ui.rss.RssArticleScreen
 import com.lektvo.reader.ui.rss.RssFeedScreen
 import com.lektvo.reader.ui.source.BookCacheScreen
@@ -39,6 +43,7 @@ import com.lektvo.reader.ui.source.SourceImportScreen
 import com.lektvo.reader.ui.source.SourceListScreen
 import com.lektvo.reader.ui.source.SourceSearchScreen
 import com.lektvo.reader.ui.settings.SettingsScreen
+import kotlinx.serialization.Serializable
 
 object Routes {
     const val SUBSCRIPTIONS = "subscriptions"
@@ -70,6 +75,16 @@ object Routes {
     fun sourceDebug(sourceUrl: String, name: String): String =
         "source-debug?sourceUrl=${Uri.encode(sourceUrl)}&name=${Uri.encode(name)}"
 }
+
+@Serializable
+private data class PreviewRoute(
+    val sourceId: String,
+    val bookUrl: String,
+    val title: String,
+    val author: String? = null,
+    val coverUrl: String? = null,
+    val intro: String? = null,
+)
 
 @Composable
 fun LektvoNavHost() {
@@ -206,6 +221,28 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 onOpenBook = { bookId ->
                     navController.navigate(Routes.reader(bookId))
                 },
+                onPreviewBook = { hit ->
+                    navController.navigate(
+                        PreviewRoute(hit.sourceId, hit.book.bookUrl, hit.book.name, hit.book.author, hit.book.coverUrl, hit.book.intro),
+                    ) { launchSingleTop = true }
+                },
+            )
+        }
+        composable<PreviewRoute> { entry ->
+            val route = entry.toRoute<PreviewRoute>()
+            val reader = containerViewModel { container ->
+                ReaderViewModel(container, SourceBook(route.sourceId, route.title, route.author, route.bookUrl, route.coverUrl, route.intro))
+            }
+            ReaderScreen(
+                viewModel = reader,
+                onBack = { navController.popBackStack() },
+                onPreviewAdded = { id ->
+                    if (navController.currentBackStackEntry == entry) {
+                        navController.navigate(Routes.reader(id)) {
+                            popUpTo(entry.destination.id) { inclusive = true }
+                        }
+                    }
+                },
             )
         }
         composable(
@@ -291,7 +328,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 onDetails = { navController.navigate("details/$bookId") },
                 selectedChapter = jump,
                 onConsumed = { entry.savedStateHandle.set<Int?>("jump", null) },
-                bookId = bookId,
+                viewModel = containerViewModel { ReaderViewModel(it, bookId) },
                 onBack = { navController.popBackStack() },
             )
         }

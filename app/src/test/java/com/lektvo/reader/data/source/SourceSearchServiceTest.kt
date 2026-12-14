@@ -7,6 +7,7 @@ import com.lektvo.reader.data.BookFiles
 import com.lektvo.reader.data.BookRepository
 import com.lektvo.reader.data.db.LektvoDatabase
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -15,6 +16,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -67,6 +69,7 @@ class SourceSearchServiceTest {
                     path.startsWith("/searchGood") -> MockResponse().setBody(sample("search.html"))
                     path.startsWith("/searchBad") -> MockResponse().setResponseCode(500)
                     path == "/book/1/toc" -> MockResponse().setBody(sample("toc.html"))
+                    path.startsWith("/book/1/") && path.endsWith(".html") -> MockResponse().setBody(sample("content.html"))
                     path.startsWith("/book/") -> MockResponse().setBody(sample("book.html"))
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -148,6 +151,44 @@ class SourceSearchServiceTest {
         assertTrue(book.isRemote)
         assertEquals("斗破苍穹", book.title)
         assertEquals(hit.sourceId, book.sourceId)
+    }
+
+    @Test
+    fun previewReadsChaptersWithoutAddingBookOrProgress() = runTest {
+        route()
+        import(sourceJson("good", "/searchGood"))
+        val hit = service.search("斗破").hits.first()
+
+        val preview = service.loadPreview(hit.book)
+        assertEquals(3, preview.chapters.size)
+        assertTrue(preview.loadChapter(preview.chapters.first()).isNotBlank())
+        assertTrue(preview.loadChapter(preview.chapters[1]).isNotBlank())
+        assertEquals(0, books.count())
+        assertTrue(books.chapters(preview.book.id).isEmpty())
+        assertNull(books.progress(preview.book.id))
+    }
+
+    @Test
+    fun savingPreviewReusesTocAndKeepsInitialProgressOnDuplicateSave() = runTest {
+        route()
+        import(sourceJson("good", "/searchGood"))
+        val hit = service.search("斗破").hits.first()
+        val preview = service.loadPreview(hit.book)
+        val charOffset = preview.loadChapter(preview.chapters[1]).length / 2
+        val requestsBeforeSave = server.requestCount
+
+        val first = async { service.addToShelf(preview, chapterIndex = 1, charOffset = charOffset) }
+        val second = async { service.addToShelf(preview, chapterIndex = 1, charOffset = charOffset) }
+        val id = first.await()
+        assertEquals(id, second.await())
+        assertEquals(id, service.addToShelf(preview, chapterIndex = 0, charOffset = 0))
+        assertEquals(1, books.count())
+        assertEquals(preview.chapters, books.chapters(id))
+        val progress = requireNotNull(books.progress(id))
+        assertEquals(1, progress.chapterOrdinal)
+        assertEquals(charOffset, progress.charOffset)
+        assertEquals(preview.chapters[1].remoteUrl, progress.chapterUrl)
+        assertEquals(requestsBeforeSave, server.requestCount)
     }
 
     @Test

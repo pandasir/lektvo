@@ -66,7 +66,7 @@ class ReaderScrollTest {
             }
             ui.setContent {
                 if (showReader.value) {
-                    ReaderScreen(book.id, {}, {}, null, {}, viewModel = reader)
+                    ReaderScreen(viewModel = reader, onBack = {})
                 }
             }
             ui.waitUntil(5_000) { reader.state.value.paginated != null }

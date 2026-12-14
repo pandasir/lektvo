@@ -10,6 +10,15 @@ class LektvoApp : Application() {
 
     private val background = Executors.newSingleThreadExecutor()
 
+    /**
+     * 内存压力回调：把可重建的缓存（封面位图）先交出去。
+     * 后台时系统本来就会回收窗口缓冲，这里主要处理「前台但整机吃紧」的场景。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) container.trimMemory()
+    }
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)

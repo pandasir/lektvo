@@ -42,8 +42,8 @@ class CoverStore(
         .followRedirects(true)
         .build()
 
-    // 约 16 MiB 内存缓存（按 KB 计）
-    private val memory = object : LruCache<String, Bitmap>(16 * 1024) {
+    // 约 8 MiB 内存缓存（按 KB 计）；封面已按 ≤480px 采样，单张约 1.4 MB，够铺满一屏书架
+    private val memory = object : LruCache<String, Bitmap>(8 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
@@ -159,6 +159,11 @@ class CoverStore(
         }
     }
 
+    /** 系统内存紧张时释放位图缓存（下一次显示会从磁盘重新解码，成本约几毫秒）。 */
+    fun trimMemory() {
+        memory.evictAll()
+    }
+
     fun evict(bookId: String) {
         memory.remove(bookId)
         backfilledIds.remove(bookId)
@@ -250,7 +255,8 @@ class CoverStore(
     }
 
     private companion object {
-        const val MAX_COVER_PX = 480
+        // 书架最大格位约 110dp（本机 ≈385px），384 已够清晰；比 480 少占约 36% 位图内存
+        const val MAX_COVER_PX = 384
         const val MAX_CUSTOM_PX = 640
         const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 // 5 MiB
     }

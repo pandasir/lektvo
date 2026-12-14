@@ -58,13 +58,22 @@ class AppContainer(val appContext: Context) {
 
     val bookEngine: BookSourceEngine by lazy { BookSourceEngine(fetcher) }
 
+    private var coversRef: com.lektvo.reader.data.CoverStore? = null
+
     val covers: com.lektvo.reader.data.CoverStore by lazy {
         com.lektvo.reader.data.CoverStore(
             files = files,
             books = books,
             sources = sources,
             engine = bookEngine,
-        )
+            // 复用同一个 OkHttp 客户端（连接池/调度器共享），不再建第二个
+            client = fetcher.client,
+        ).also { coversRef = it }
+    }
+
+    /** 系统内存紧张时调用：只释放可重建的缓存，不动数据库与阅读状态。 */
+    fun trimMemory() {
+        coversRef?.trimMemory()
     }
 
     val rss: RssRepository by lazy { RssRepository(database, fetcher) }

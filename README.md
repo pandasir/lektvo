@@ -84,6 +84,17 @@ printf 'sdk.dir=%s\n' "$(brew --prefix)/share/android-commandlinetools" > local.
 ./gradlew lint                   # Android Lint 检查
 ```
 
+### 安装到手机用 lean 包
+
+`lean` = release 的 R8 优化 + debug 签名，与 debug 包同 `applicationId`、同签名，可直接覆盖安装并保留数据。
+
+```bash
+./gradlew assembleLean           # 产物：app/build/outputs/apk/lean/app-lean.apk
+adb install -r app/build/outputs/apk/lean/app-lean.apk
+```
+
+debug 包没做任何裁剪：仅 `material-icons-extended` 就带进约 45 MB dex，设备上会以几十 MB 的 app vdex 计入进程内存（实测书架 120 MB vs lean 包 69 MB）。所以日常装机走 lean，需要断点/`run-as` 提数据或 Compose 预览时再临时装 debug。
+
 ## 规范与文档
 
 本项目采用 OpenSpec 驱动开发，核心能力的行为契约与实测记录均随库维护：

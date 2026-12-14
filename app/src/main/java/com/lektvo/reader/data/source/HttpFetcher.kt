@@ -46,7 +46,8 @@ sealed class FetchFailure(message: String, cause: Throwable? = null) : Exception
  * 3. Cookie 按域共享（47.1% 的源依赖会话 Cookie 才能在目录页之后继续取正文）。
  */
 class HttpFetcher(
-    private val client: OkHttpClient,
+    /** 进程内共享的 OkHttp 客户端；封面下载等旁路也复用它，避免多一份连接池与线程 */
+    val client: OkHttpClient,
     private val limiter: RequestLimiter = RequestLimiter(),
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     private val retries: Int = 1,
@@ -143,12 +144,17 @@ class HttpFetcher(
             }
         }
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(true)
-            .cookieJar(cookieJar())
-            .build()
+        /** 进程内单例：重复调用不会建出第二个连接池 / 调度器 / CookieJar。 */
+        fun defaultClient(): OkHttpClient = sharedClient
+
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .writeTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(true)
+                .cookieJar(cookieJar())
+                .build()
+        }
     }
 }

@@ -23,11 +23,23 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8：不混淆的话 dex 里会带上 material-icons-extended 的近 8673×6 个图标类，
+            // 设备上体现为几十 MB 的 app vdex（被计入进程 PSS）
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+
+        /**
+         * 日常安装用的精简包：release 的 R8 优化 + debug 签名。
+         * 与 debug 包同 applicationId、同签名，可直接覆盖安装并保留数据。
+         */
+        create("lean") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -83,7 +95,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.3")
 
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    // 不引入 ui-tooling：仅在 Android Studio 里做 @Preview / Layout Inspector 时才是必需的，
+    // 但会给 debug 包塞进约 13MB dex（本机没有装 Studio，命令行构建用不到）
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

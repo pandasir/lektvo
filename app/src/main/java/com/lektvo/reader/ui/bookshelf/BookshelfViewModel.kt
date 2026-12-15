@@ -6,6 +6,7 @@ import com.lektvo.reader.AppContainer
 import com.lektvo.reader.data.ShelfViewMode
 import com.lektvo.reader.domain.encoding.TextEncoding
 import com.lektvo.reader.domain.model.ShelfItem
+import com.lektvo.reader.domain.source.SourceKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -200,8 +203,6 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     private val eventsChannel = Channel<ShelfEvent>(Channel.BUFFERED)
     val events: Flow<ShelfEvent> = eventsChannel.receiveAsFlow()
 
-    private val enabledSources = MutableStateFlow<Set<String>>(emptySet())
-
     private val shelf = query.flatMapLatest { q ->
         if (q.isBlank()) repository.observeShelf() else repository.search(q)
     }
@@ -216,7 +217,19 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         val sources: Set<String>,
     )
 
-    private val core = combine(shelf, params, enabledSources) { items, current, sources ->
+    // 本地书不需要书源状态；只有书架里存在网络书时才订阅书源，避免空书架也初始化
+    // SourceRepository / OkHttpClient 等一整套网络组件。
+    private val shelfAndSources = shelf.flatMapLatest { items ->
+        if (items.none { it.book.isRemote }) {
+            flowOf(items to emptySet<String>())
+        } else {
+            container.sources.observeEnabled(SourceKind.BOOK).map { list ->
+                items to list.map { it.url }.toSet()
+            }
+        }
+    }
+
+    private val core = combine(shelfAndSources, params) { (items, sources), current ->
         Core(items, current, sources)
     }
 
@@ -252,13 +265,6 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         sort: ShelfSort,
         availableSources: Set<String> = emptySet(),
     ): List<ShelfCard> = ShelfProjection.project(items, filter, sort, availableSources)
-
-    init {
-        viewModelScope.launch {
-            container.sources.observeEnabled(com.lektvo.reader.domain.source.SourceKind.BOOK)
-                .collect { list -> enabledSources.value = list.map { it.url }.toSet() }
-        }
-    }
 
     fun setViewMode(mode: ShelfViewMode) {
         viewModelScope.launch { container.settings.setShelfViewMode(mode) }

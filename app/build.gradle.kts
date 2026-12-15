@@ -41,6 +41,7 @@ android {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
         }
+
     }
 
     compileOptions {
@@ -50,6 +51,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    androidResources {
+        noCompress += "otf"
     }
 
     testOptions {

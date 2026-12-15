@@ -2,6 +2,7 @@ package com.lektvo.reader.data.importer
 
 import com.lektvo.reader.data.BookFiles
 import com.lektvo.reader.data.BookRepository
+import com.lektvo.reader.data.readTextSlice
 import com.lektvo.reader.domain.chapter.ChapterRule
 import com.lektvo.reader.domain.chapter.ChapterRules
 import com.lektvo.reader.domain.chapter.ChapterScanner
@@ -192,20 +193,7 @@ class TxtImporter(
     suspend fun readChapter(preview: ImportPreview, ordinal: Int): String = withContext(io) {
         val chapter = preview.chapters.getOrNull(ordinal) ?: return@withContext ""
         val file = stagingFile(preview)
-        if (!file.exists()) return@withContext ""
-        val length = chapter.byteLength.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
-        if (length == 0) return@withContext ""
-        java.io.RandomAccessFile(file, "r").use { raf ->
-            raf.seek(chapter.byteStart)
-            val bytes = ByteArray(length)
-            var read = 0
-            while (read < length) {
-                val n = raf.read(bytes, read, length - read)
-                if (n <= 0) break
-                read += n
-            }
-            EncodingDetector.decodeAll(bytes.copyOf(read), preview.encoding)
-        }
+        readTextSlice(file, chapter.byteStart, chapter.byteLength, preview.encoding)
     }
 
     // ---------------------------------------------------------------- internals

@@ -21,10 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -165,6 +167,12 @@ fun BookCover(
     }
     BoxWithConstraints(modifier.shadow(elevation, shape).clip(shape)) {
         val bitmap = image
+        val density = LocalDensity.current
+        val targetWidth = if (maxWidth.value.isFinite()) {
+            with(density) { maxWidth.roundToPx() }
+        } else {
+            432
+        }
         if (bitmap != null) {
             Image(bitmap.asImageBitmap(), title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
@@ -180,7 +188,9 @@ fun BookCover(
                     lettering(container.appContext, jacket, title, author, width).also { store.lettering.put(key, it) }
                 }
             }
-            val art = remember(jacket) { store.artwork(container.appContext.resources, jacket.image).asImageBitmap() }
+            val art = remember(jacket, targetWidth) {
+                store.artwork(container.appContext.resources, jacket.image, targetWidth).asImageBitmap()
+            }
             Image(art, title, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
             letters?.let { layer ->
                 Box(Modifier.fillMaxSize().drawWithCache {
@@ -197,9 +207,9 @@ fun BookCover(
             }
         }
         if (night) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .17f)))
-        if (onTint != null) LaunchedEffect(bitmap, jacket) {
+        if (onTint != null) LaunchedEffect(bitmap, jacket, targetWidth) {
             val color = withContext(Dispatchers.Default) {
-                val sample = bitmap ?: store.artwork(container.appContext.resources, jacket.image)
+                val sample = bitmap ?: store.artwork(container.appContext.resources, jacket.image, targetWidth)
                 Bitmap.createScaledBitmap(sample, 4, 4, true).getPixel(1, 1)
             }
             onTint(Color(color))
@@ -216,8 +226,23 @@ fun PaperScene(wide: Boolean, tint: Color, modifier: Modifier) {
         night -> R.drawable.paper_night
         else -> R.drawable.paper_day
     }
-    Box(modifier) {
-        Image(painterResource(scene), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+    val container = LocalAppContainer.current
+    val store = container.covers
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier) {
+        val targetWidth = if (maxWidth.value.isFinite()) with(density) { maxWidth.roundToPx() } else 0
+        val targetHeight = if (maxHeight.value.isFinite()) with(density) { maxHeight.roundToPx() } else 0
+        val bitmap by produceState<ImageBitmap?>(null, scene, targetWidth, targetHeight) {
+            value = withContext(Dispatchers.Default) {
+                store.paperScene(context.resources, scene, targetWidth, targetHeight)
+                    ?.asImageBitmap()
+            }
+        }
+        Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surface))
+        bitmap?.let {
+            Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        }
         Box(Modifier.matchParentSize().background(tint.copy(alpha = .07f)))
     }
 }

@@ -65,4 +65,13 @@ class DisplayTextTest {
         assertEquals(3, text.sourceOf(text.text.indexOf('乙')))
         assertEquals(0, text.displayOf(0))
     }
+
+    @Test
+    fun crOnlyLineBreaksAndNoFirstParagraphIndent() {
+        val display = DisplayText.from("甲\r乙\r\n丙", indentChars = 2, indentFirstParagraph = false)
+        assertEquals("甲\n　　乙\n　　丙", display.text)
+        assertEquals(0, display.sourceOf(0))
+        assertEquals(2, display.sourceOf(display.text.indexOf('乙')))
+        assertEquals(5, display.sourceOf(display.text.indexOf('丙')))
+    }
 }

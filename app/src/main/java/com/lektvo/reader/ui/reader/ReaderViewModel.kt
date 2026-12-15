@@ -91,13 +91,16 @@ class ReaderViewModel private constructor(
 
     private var preview: BookPreview? = null
     private val engine = PaginationEngine()
-    private val layoutCache = LruCache<String, ChapterLayout>(3)
+    private val layoutCache = LruCache<String, ChapterLayout>(2)
+    private val trimListener: () -> Unit = { layoutCache.evictAll() }
     private val song by lazy { container.appContext.resources.getFont(com.lektvo.reader.R.font.source_han_serif) }
     private fun typeface(settings: ReaderSettings) = when (settings.font) {
         ReaderFont.SONG -> song
         ReaderFont.SANS -> Typeface.SANS_SERIF
     }
     private var loadJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var prefetchAttemptedKey: String? = null
 
     private var viewportWidth = 0
     private var viewportHeight = 0
@@ -114,6 +117,7 @@ class ReaderViewModel private constructor(
     private var pendingSourceOffset: Int? = null
 
     init {
+        container.addMemoryTrimmer(trimListener)
         viewModelScope.launch {
             val settings = container.settings.readerSettings.first()
             _state.update { it.copy(settings = settings) }
@@ -178,6 +182,11 @@ class ReaderViewModel private constructor(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        container.removeMemoryTrimmer(trimListener)
+        super.onCleared()
     }
 
     private suspend fun loadPreview(result: SourceBook) {
@@ -246,6 +255,8 @@ class ReaderViewModel private constructor(
         val token = ++loadToken
         loadJob?.cancel()
         completionJob?.cancel()
+        prefetchJob?.cancel()
+        prefetchAttemptedKey = null
         val viewportWidth = this.viewportWidth
         val viewportHeight = this.viewportHeight
         val density = this.density
@@ -254,7 +265,6 @@ class ReaderViewModel private constructor(
         if (useCache) {
             layoutCache[key]?.let { cached ->
                 publish(index, chapter, Paginated(cached, engine.pack(cached), complete = true), targetSourceOffset)
-                prefetch(chapters.getOrNull(index + 1), settings)
                 scheduleSave()
                 return
             }
@@ -327,7 +337,6 @@ class ReaderViewModel private constructor(
                 layoutCache.put(key, full)
                 val keepSource = if (publishedPrefix) _state.value.currentSourceOffset() else targetSourceOffset
                 publish(index, chapter, Paginated(full, engine.pack(full), complete = true), keepSource)
-                prefetch(chapters.getOrNull(index + 1), settings)
                 scheduleSave()
             }
         }
@@ -365,6 +374,7 @@ class ReaderViewModel private constructor(
                 chapterError = null,
             )
         }
+        maybePrefetchNext()
     }
 
     private fun cacheKey(ordinal: Int, settings: ReaderSettings): String =
@@ -373,20 +383,44 @@ class ReaderViewModel private constructor(
     private suspend fun loadText(chapter: Chapter): String =
         preview?.loadChapter?.invoke(chapter) ?: container.contentSource.load(chapter)
 
-    private fun prefetch(chapter: Chapter?, settings: ReaderSettings) {
-        if (chapter == null) return
+    /**
+     * 不再一进章节就预排下一章：大章节的 StaticLayout 很占内存，只有读到章末附近才预取。
+     * 分页模式看剩余页数，滚动模式看是否已滚过 80%。
+     */
+    private fun maybePrefetchNext() {
+        val current = _state.value
+        val paginated = current.paginated ?: return
+        if (!paginated.complete) return
+        val next = current.chapters.getOrNull(current.chapterIndex + 1) ?: return
+        val nearEnd = if (current.settings.flipMode == FlipMode.SCROLL) {
+            val chapterEnd = paginated.displayText.sourceOf(paginated.displayText.text.length)
+            chapterEnd > 0 && current.scrollSourceOffset >= (chapterEnd * 0.8f).toInt()
+        } else {
+            current.pageIndex >= paginated.pageCount - 3
+        }
+        if (nearEnd) prefetch(next, current.settings)
+    }
+
+    private fun prefetch(chapter: Chapter, settings: ReaderSettings) {
+        if (viewportWidth <= 0) return
         val key = cacheKey(chapter.ordinal, settings)
-        if (layoutCache[key] != null) return
-        viewModelScope.launch {
-            val text = runCatching { withContext(Dispatchers.IO) { loadText(chapter) } }
-                .getOrNull() ?: return@launch
-            val layout = withContext(Dispatchers.Default) {
-                engine.layout(
-                    text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface(settings),
-                    title = chapter.title,
-                )
+        if (layoutCache[key] != null || prefetchAttemptedKey == key) return
+        prefetchAttemptedKey = key
+        prefetchJob = viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) { loadText(chapter) }
+                val layout = withContext(Dispatchers.Default) {
+                    engine.layout(
+                        text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface(settings),
+                        title = chapter.title,
+                    )
+                }
+                if (key == cacheKey(chapter.ordinal, _state.value.settings)) layoutCache.put(key, layout)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // 预取失败不影响当前阅读，真正翻到下一章时会重试并展示错误
             }
-            if (key == cacheKey(chapter.ordinal, _state.value.settings)) layoutCache.put(key, layout)
         }
     }
 
@@ -420,6 +454,7 @@ class ReaderViewModel private constructor(
             !scrolling && current.pageIndex < paginated.pageCount - 1 -> {
                 val page = paginated.pages[current.pageIndex + 1]
                 _state.update { it.copy(pageIndex = page.index, pageSourceOffset = page.startSource, boundaryHint = null) }
+                maybePrefetchNext()
                 scheduleSave()
                 true
             }
@@ -559,6 +594,7 @@ class ReaderViewModel private constructor(
     fun onScrollTo(sourceOffset: Int) {
         if (_state.value.scrollSourceOffset == sourceOffset) return
         _state.update { it.copy(scrollSourceOffset = sourceOffset) }
+        maybePrefetchNext()
         scheduleSave()
     }
 

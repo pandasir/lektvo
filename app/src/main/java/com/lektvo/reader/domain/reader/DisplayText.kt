@@ -31,7 +31,9 @@ class DisplayText(
     /** 目录补出的标题只占显示空间，原文与进度仍从零开始。 */
     fun withHeading(title: String): DisplayText {
         val prefix = title.trim() + "\n"
-        return DisplayText(prefix + text, IntArray(prefix.length) + sourceIndex)
+        val combined = IntArray(prefix.length + sourceIndex.size)
+        sourceIndex.copyInto(combined, prefix.length)
+        return DisplayText(prefix + text, combined)
     }
 
     companion object {
@@ -43,10 +45,9 @@ class DisplayText(
             /** false 时首段不补缩进：章节标题要居中，不能顶著两个全角空格 */
             indentFirstParagraph: Boolean = true,
         ): DisplayText {
-            val normalized = chapterText.replace("\r\n", "\n").replace('\r', '\n')
-            val lines = normalized.split('\n')
             val effectiveIndent = indentChars.coerceIn(0, 4)
-            val initialCapacity = normalized.length + lines.size * (effectiveIndent + 1) + 16
+            val length = chapterText.length
+            val initialCapacity = length + length / 8 + 16
             val builder = StringBuilder(initialCapacity)
             var mapping = IntArray(initialCapacity)
             var mapSize = 0
@@ -57,39 +58,46 @@ class DisplayText(
                 mapping[mapSize++] = sourceOffset
             }
 
-            var sourceCursor = 0
-            // 记录每行在原章中的起始下标
-            val lineStarts = IntArray(lines.size)
-            lines.forEachIndexed { index, line ->
-                lineStarts[index] = sourceCursor
-                sourceCursor += line.length
-                sourceCursor += if (chapterText.startsWith("\r\n", sourceCursor)) 2 else 1
-            }
-
             var wroteAny = false
-            lines.forEachIndexed { index, raw ->
-                val lineStart = lineStarts[index]
-                val leading = raw.indexOfFirst { !it.isWhitespace() }
-                if (leading < 0) return@forEachIndexed // 空段落：合并掉
-
-                val trimmed = raw.trim()
-                val contentStart = lineStart + leading
-
-                if (wroteAny) {
-                    builder.append('\n')
-                    appendMapping(contentStart)
+            var cursor = 0
+            while (cursor <= length) {
+                var lineEnd = cursor
+                while (lineEnd < length && chapterText[lineEnd] != '\n' && chapterText[lineEnd] != '\r') {
+                    lineEnd++
                 }
-                if (wroteAny || indentFirstParagraph) {
-                    repeat(effectiveIndent) {
-                        builder.append(INDENT_CHAR)
-                        appendMapping(contentStart)
+                var start = cursor
+                while (start < lineEnd && chapterText[start].isWhitespace()) start++
+                var end = lineEnd
+                while (end > start && chapterText[end - 1].isWhitespace()) end--
+
+                if (start < end) {
+                    if (wroteAny) {
+                        builder.append('\n')
+                        appendMapping(start)
                     }
+                    if (wroteAny || indentFirstParagraph) {
+                        repeat(effectiveIndent) {
+                            builder.append(INDENT_CHAR)
+                            appendMapping(start)
+                        }
+                    }
+                    for (i in start until end) {
+                        builder.append(chapterText[i])
+                        appendMapping(i)
+                    }
+                    wroteAny = true
                 }
-                trimmed.forEachIndexed { offset, ch ->
-                    builder.append(ch)
-                    appendMapping(contentStart + offset)
+
+                if (lineEnd >= length) break
+                cursor = if (
+                    chapterText[lineEnd] == '\r' &&
+                    lineEnd + 1 < length &&
+                    chapterText[lineEnd + 1] == '\n'
+                ) {
+                    lineEnd + 2
+                } else {
+                    lineEnd + 1
                 }
-                wroteAny = true
             }
 
             return DisplayText(

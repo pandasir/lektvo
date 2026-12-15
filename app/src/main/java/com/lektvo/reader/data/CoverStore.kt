@@ -1,9 +1,12 @@
 package com.lektvo.reader.data
 
 import android.content.ContentResolver
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import com.lektvo.reader.data.source.BookSourceEngine
 import com.lektvo.reader.data.source.HttpFetcher
@@ -22,6 +25,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /**
  * 书籍封面 Cache-First 缓存与自定义封面存储：
@@ -47,10 +51,35 @@ class CoverStore(
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    private val templates = LruCache<Int, Bitmap>(7)
+    // 模板按实际显示宽度分桶解码并计入字节预算：原图 576×840 每张近 2MB，
+    // 书架格位只有 ~330px 宽，按需解码可把 7 张模板从 ~13.6MB 降到 ~6MB。
+    private val templates = object : LruCache<Pair<Int, Int>, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: Pair<Int, Int>, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
-    internal fun artwork(resources: android.content.res.Resources, image: Int): Bitmap =
-        templates.get(image) ?: BitmapFactory.decodeResource(resources, image).also { templates.put(image, it) }
+    internal fun artwork(resources: Resources, image: Int, targetWidthPx: Int): Bitmap {
+        val bucket = (((targetWidthPx.coerceIn(144, 576) + 63) / 64) * 64).coerceAtMost(576)
+        val key = image to bucket
+        templates.get(key)?.let { return it }
+        val bitmap = decodeTemplate(resources, image, bucket)
+        templates.put(key, bitmap)
+        return bitmap
+    }
+
+    // 纸纹背景也是全屏大图（1488×696 / 1648×1408），按显示尺寸解码并共享缓存，
+    // 避免每次进入详情/继续阅读卡片都解出数 MB 的 ARGB_8888 位图。
+    private val paperScenes = object : LruCache<String, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    internal fun paperScene(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? {
+        if (boxWidth <= 0 || boxHeight <= 0) return null
+        val key = "$image:$boxWidth:$boxHeight"
+        paperScenes.get(key)?.let { return it }
+        val bitmap = decodePaperScene(resources, image, boxWidth, boxHeight) ?: return null
+        paperScenes.put(key, bitmap)
+        return bitmap
+    }
 
     internal val lettering = object : LruCache<List<Any?>, android.graphics.drawable.Drawable>(8 * 1024) {
         override fun sizeOf(key: List<Any?>, value: android.graphics.drawable.Drawable) =
@@ -177,6 +206,7 @@ class CoverStore(
         memory.evictAll()
         lettering.evictAll()
         templates.evictAll()
+        paperScenes.evictAll()
     }
 
     fun evict(bookId: String) {
@@ -258,6 +288,83 @@ class CoverStore(
             inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun decodeTemplate(resources: Resources, image: Int, targetWidth: Int): Bitmap {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(resources, image)
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val srcWidth = info.size.width
+                val srcHeight = info.size.height
+                if (srcWidth > targetWidth && srcWidth > 0 && srcHeight > 0) {
+                    val height = (srcHeight.toLong() * targetWidth / srcWidth).toInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetWidth, height)
+                }
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(resources, image, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return BitmapFactory.decodeResource(resources, image)
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, targetWidth)
+        }
+        val decoded = BitmapFactory.decodeResource(resources, image, opts)
+            ?: return BitmapFactory.decodeResource(resources, image)
+        if (decoded.width <= targetWidth) return decoded
+        val height = (decoded.height.toLong() * targetWidth / decoded.width).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(decoded, targetWidth, height, true)
+        if (scaled !== decoded) decoded.recycle()
+        return scaled
+    }
+
+    private fun decodePaperScene(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return runCatching {
+                val source = ImageDecoder.createSource(resources, image)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val srcWidth = info.size.width
+                    val srcHeight = info.size.height
+                    if (srcWidth > 0 && srcHeight > 0) {
+                        // 背景用 Crop 铺满，按覆盖尺寸等比缩小，避免整张原图常驻内存
+                        val scale = maxOf(
+                            boxWidth.toFloat() / srcWidth,
+                            boxHeight.toFloat() / srcHeight,
+                        ).coerceAtMost(1f)
+                        if (scale < 0.99f) {
+                            val width = (srcWidth * scale).roundToInt().coerceAtLeast(1)
+                            val height = (srcHeight * scale).roundToInt().coerceAtLeast(1)
+                            decoder.setTargetSize(width, height)
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(resources, image, bounds)
+            val srcWidth = bounds.outWidth
+            val srcHeight = bounds.outHeight
+            if (srcWidth <= 0 || srcHeight <= 0) return@runCatching null
+            val scale = maxOf(
+                boxWidth.toFloat() / srcWidth,
+                boxHeight.toFloat() / srcHeight,
+            ).coerceAtMost(1f)
+            if (scale >= 0.99f) return@runCatching BitmapFactory.decodeResource(resources, image)
+            val targetWidth = (srcWidth * scale).roundToInt().coerceAtLeast(1)
+            val targetHeight = (srcHeight * scale).roundToInt().coerceAtLeast(1)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeSampleSize(srcWidth, srcHeight, maxOf(targetWidth, targetHeight))
+            }
+            val decoded = BitmapFactory.decodeResource(resources, image, opts) ?: return@runCatching null
+            if (decoded.width <= targetWidth && decoded.height <= targetHeight) return@runCatching decoded
+            val scaled = Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true)
+            if (scaled !== decoded) decoded.recycle()
+            scaled
+        }.getOrNull()
     }
 
     private fun computeSampleSize(width: Int, height: Int, maxDim: Int): Int {

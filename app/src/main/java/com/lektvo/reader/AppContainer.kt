@@ -24,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 手写依赖容器（见 design.md D1）。单模块 + 15 个对象左右，不值得为它引入 Hilt。
@@ -59,6 +60,7 @@ class AppContainer(val appContext: Context) {
     val bookEngine: BookSourceEngine by lazy { BookSourceEngine(fetcher) }
 
     private var coversRef: com.lektvo.reader.data.CoverStore? = null
+    private val memoryTrimmers = CopyOnWriteArraySet<() -> Unit>()
 
     val covers: com.lektvo.reader.data.CoverStore by lazy {
         com.lektvo.reader.data.CoverStore(
@@ -74,6 +76,15 @@ class AppContainer(val appContext: Context) {
     /** 系统内存紧张时调用：只释放可重建的缓存，不动数据库与阅读状态。 */
     fun trimMemory() {
         coversRef?.trimMemory()
+        memoryTrimmers.forEach { it() }
+    }
+
+    fun addMemoryTrimmer(trimmer: () -> Unit) {
+        memoryTrimmers.add(trimmer)
+    }
+
+    fun removeMemoryTrimmer(trimmer: () -> Unit) {
+        memoryTrimmers.remove(trimmer)
     }
 
     val rss: RssRepository by lazy { RssRepository(database, fetcher) }

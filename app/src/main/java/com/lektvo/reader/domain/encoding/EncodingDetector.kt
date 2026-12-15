@@ -216,6 +216,6 @@ object EncodingDetector {
         false
     }
 
-    private fun stripBomChar(text: String): String =
+    fun stripBomChar(text: String): String =
         if (text.isNotEmpty() && text[0] == '\uFEFF') text.substring(1) else text
 }

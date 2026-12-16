@@ -18,7 +18,11 @@ import com.lektvo.reader.domain.reader.ReaderSettings
 import com.lektvo.reader.domain.reader.ReaderTheme
 import com.lektvo.reader.domain.source.ChapterLocator
 import com.lektvo.reader.domain.source.SourceBook
+import android.os.SystemClock
 import android.graphics.Typeface
+import com.lektvo.reader.domain.memory.ReadingCheckpoint
+import com.lektvo.reader.domain.memory.ReadingSessionTracker
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +93,23 @@ class ReaderViewModel private constructor(
     constructor(container: AppContainer, previewBook: SourceBook) : this(container, null, previewBook)
 
     internal val readingMemory get() = container.readingMemory
+    private val readingWrites = bookId?.let {
+        Channel<ReadingCheckpoint>(Channel.UNLIMITED).also { queue ->
+            container.appScope.launch {
+                for (checkpoint in queue) {
+                    try {
+                        readingMemory.recordReading(checkpoint)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        android.util.Log.w("ReadingMemory", "Could not save reading session", failure)
+                    }
+                }
+            }
+        }
+    }
+    internal val session = ReadingSessionTracker(SystemClock::elapsedRealtime, System::currentTimeMillis,
+        { readingWrites?.trySend(it) })
 
     internal suspend fun restoreMemoryPosition() = progressWrites.withLock {
         val id = bookId ?: return@withLock
@@ -218,6 +239,8 @@ class ReaderViewModel private constructor(
     }
 
     override fun onCleared() {
+        session.close()
+        readingWrites?.close()
         container.removeMemoryTrimmer(trimListener)
         super.onCleared()
     }

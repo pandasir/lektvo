@@ -84,6 +84,10 @@ interface ReadingMemoryDao {
     suspend fun touching(bookId: String, round: Int, key: String, fingerprint: String,
                          manual: Boolean, start: Int, end: Int): List<ReadRangeEntity>
 
+    @Query("""SELECT * FROM read_range WHERE bookId = :bookId AND round = :round AND chapterKey = :key
+        AND fingerprint = :fingerprint AND start < :end AND endExclusive > :start""")
+    suspend fun overlapping(bookId: String, round: Int, key: String, fingerprint: String, start: Int, end: Int): List<ReadRangeEntity>
+
     @Query("""DELETE FROM read_range WHERE bookId = :bookId AND round = :round AND chapterKey = :key
         AND fingerprint = :fingerprint AND manual = :manual AND start <= :end AND endExclusive >= :start""")
     suspend fun deleteTouching(bookId: String, round: Int, key: String, fingerprint: String,
@@ -97,6 +101,9 @@ interface ReadingMemoryDao {
 
     @Query("SELECT * FROM reading_memory WHERE bookId = :bookId AND round = :round ORDER BY updatedAt DESC")
     fun observe(bookId: String, round: Int): Flow<List<ReadingMemoryEntity>>
+
+    @Query("SELECT * FROM reading_memory ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<ReadingMemoryEntity>>
 
     @Query("SELECT * FROM reading_memory WHERE bookId = :bookId AND round = :round ORDER BY updatedAt DESC")
     suspend fun records(bookId: String, round: Int): List<ReadingMemoryEntity>

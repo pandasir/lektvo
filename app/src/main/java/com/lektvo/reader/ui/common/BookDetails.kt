@@ -43,7 +43,7 @@ private enum class Action(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit,
-                onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit) {
+                onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit, onRecap: () -> Unit = {}) {
     val app = LocalAppContainer.current
     val details by remember(id) {
         combine(app.books.observeShelf(), app.sources.observeEnabled(SourceKind.BOOK)) { items, sources ->
@@ -105,6 +105,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                 TextButton(onClick = { action = Action.MEMORY }, modifier = Modifier.fillMaxWidth()) {
                     Text("拾遗册")
                 }
+                if (card.started) TextButton(onClick = onRecap, modifier = Modifier.fillMaxWidth()) { Text("前情回顾") }
                 Row(Modifier.fillMaxWidth().clickable { action = Action.TOC }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.List, null, tint = colors.primary)
                     Text("目录", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)

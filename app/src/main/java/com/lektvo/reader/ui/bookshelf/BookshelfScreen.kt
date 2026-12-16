@@ -37,6 +37,7 @@ import com.lektvo.reader.ui.common.theme.*
 @Composable
 fun BookshelfScreen(
     onOpenBook: (String) -> Unit,
+    onOpenRecap: (String) -> Unit = {},
     onImport: () -> Unit,
     onOpenSources: () -> Unit = {},
     onDetails: (String) -> Unit,
@@ -87,7 +88,7 @@ fun BookshelfScreen(
                     onClose = viewModel::closeSearch,
                 )
 
-                else -> ShelfHeader(viewModel, onOpenSources)
+            else -> ShelfHeader(viewModel, onOpenSources)
             }
             if (state.searchActive) SearchSummary(state.items.size, state.query)
             when {
@@ -102,7 +103,7 @@ fun BookshelfScreen(
                     onSecondaryAction = onOpenSources,
                     modifier = Modifier.fillMaxSize(),
                 )
-                else -> Library(state, viewModel, onDetails)
+                else -> Library(state, viewModel, onDetails, onOpenRecap)
             }
         }
     }
@@ -304,7 +305,7 @@ internal fun JacketImage(card: ShelfCard, modifier: Modifier, onTint: ((Color) -
 }
 
 @Composable
-private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel) {
+private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel, onOpenRecap: (String) -> Unit) {
     val pager = rememberPagerState(initialPage = state.reading.indexOf(state.continueCard).coerceAtLeast(0)) { state.reading.size }
     LaunchedEffect(pager.settledPage, state.reading) {
         state.reading.getOrNull(pager.settledPage)?.let { vm.focus(it.id) }
@@ -327,6 +328,7 @@ private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel) {
                         Text("继续阅读")
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(start = 8.dp).size(16.dp))
                     }
+                    TextButton(onClick = { onOpenRecap(card.id) }) { Text("前情回顾") }
                 }
             }
         }
@@ -335,11 +337,11 @@ private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Library(state: BookshelfUiState, vm: BookshelfViewModel, details: (String) -> Unit) {
+private fun Library(state: BookshelfUiState, vm: BookshelfViewModel, details: (String) -> Unit, onOpenRecap: (String) -> Unit) {
     val grid = state.viewMode == ShelfViewMode.GRID
     LazyVerticalGrid(GridCells.Fixed(if (grid) 3 else 1), contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 20.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (state.showContinueCard) item("reading", span = { GridItemSpan(maxLineSpan) }) { ContinueReading(state, vm) }
+        if (state.showContinueCard) item("reading", span = { GridItemSpan(maxLineSpan) }) { ContinueReading(state, vm, onOpenRecap) }
         if (!state.selectionMode && !state.searchActive) item("filters", span = { GridItemSpan(maxLineSpan) }) { Filters(state, vm) }
         if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
             TextButton(onClick = { vm.clearFilters(); vm.closeSearch() }) { Text("没有符合条件的书 · 清除筛选") }

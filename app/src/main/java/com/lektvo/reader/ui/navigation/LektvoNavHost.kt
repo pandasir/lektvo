@@ -43,6 +43,8 @@ import com.lektvo.reader.ui.source.SourceImportScreen
 import com.lektvo.reader.ui.source.SourceListScreen
 import com.lektvo.reader.ui.source.SourceSearchScreen
 import com.lektvo.reader.ui.settings.SettingsScreen
+import com.lektvo.reader.ui.recap.ReadingRecapScreen
+import com.lektvo.reader.ui.memory.GlobalMemoryScreen
 import kotlinx.serialization.Serializable
 
 object Routes {
@@ -50,6 +52,9 @@ object Routes {
     const val SHELF = "shelf"
     const val IMPORT = "import"
     const val SETTINGS = "settings"
+    const val MEMORY = "memory"
+    const val RECAP = "recap/{bookId}"
+    fun recap(bookId: String) = "recap/$bookId"
     const val DETAIL = "details/{bookId}"
     const val READER = "reader/{bookId}"
     fun reader(bookId: String) = "reader/$bookId"
@@ -120,7 +125,7 @@ fun LektvoNavHost() {
 private val destinations = linkedMapOf(
     Routes.SHELF to ("书架" to Icons.Outlined.LibraryBooks),
     Routes.SOURCE_SEARCH to ("搜书" to Icons.Outlined.Search),
-    Routes.SUBSCRIPTIONS to ("订阅" to Icons.Outlined.RssFeed),
+    Routes.MEMORY to ("拾遗" to Icons.Outlined.BookmarkBorder),
     Routes.SETTINGS to ("设置" to Icons.Outlined.Settings),
 )
 
@@ -161,6 +166,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         composable(Routes.SHELF) {
             BookshelfScreen(
                 onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
+                onOpenRecap = { bookId -> navController.navigate(Routes.recap(bookId)) },
                 onImport = { navController.navigate(Routes.IMPORT) },
                 onDetails = { navController.navigate("details/$it") },
                 onOpenSources = { navController.navigate(Routes.SOURCES) },
@@ -296,6 +302,14 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         composable(Routes.SETTINGS) {
             SettingsScreen(onSources = { navController.navigate(Routes.SOURCES) })
         }
+        composable(Routes.MEMORY) { GlobalMemoryScreen(onBack = { navController.navigate(Routes.SHELF) }, onOpenBook = { navController.navigate(Routes.reader(it)) }) }
+        composable(Routes.RECAP, arguments = listOf(navArgument("bookId") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments?.getString("bookId").orEmpty()
+            ReadingRecapScreen(id, onBack = { navController.popBackStack() }, onContinue = { navController.navigate(Routes.reader(id)) }, onOpen = { bookId, chapter ->
+                navController.navigate(Routes.reader(bookId))
+                navController.currentBackStackEntry?.savedStateHandle?.set("jump", chapter)
+            })
+        }
         composable(Routes.SUBSCRIPTIONS) {
             SubscriptionsScreen(
                 onManage = { navController.navigate(Routes.SOURCES) },
@@ -322,6 +336,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                     navController.navigate(Routes.reader(id))
                     navController.currentBackStackEntry?.savedStateHandle?.set("relinkMemory", recordId)
                 },
+                onRecap = { navController.navigate(Routes.recap(id)) },
                 onRead = { chapter ->
                     val previous = navController.previousBackStackEntry
                     navController.popBackStack()

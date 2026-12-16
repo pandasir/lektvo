@@ -136,6 +136,9 @@ import com.lektvo.reader.data.ReadingMemoryRepository
 import com.lektvo.reader.data.db.ReadingMemoryEntity
 import com.lektvo.reader.data.db.TextAnchor
 import com.lektvo.reader.domain.memory.FIRST_READING_ROUND
+import com.lektvo.reader.domain.memory.READING_IDLE_MS
+import com.lektvo.reader.domain.memory.READING_STABLE_MS
+import com.lektvo.reader.domain.memory.ReadingViewport
 import com.lektvo.reader.domain.memory.TextRange
 import com.lektvo.reader.domain.reader.visibleText
 import kotlinx.coroutines.CancellationException
@@ -241,11 +244,13 @@ fun ReaderScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             foreground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (event == Lifecycle.Event.ON_PAUSE) viewModel.session.close()
             if (event == Lifecycle.Event.ON_STOP) viewModel.onStop()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.session.close()
             viewModel.onStop()
         }
     }
@@ -365,11 +370,25 @@ fun ReaderScreen(
         if (chapter != null && state.previewTitle == null) memory.observe(chapter.bookId)
         else kotlinx.coroutines.flow.flowOf(emptyList())
     }.collectAsStateWithLifecycle(emptyList())
+    val viewport = if (stable && chapter != null && layout != null && visibleRange != null) {
+        ReadingViewport(chapter, layout.fingerprint, visibleRange)
+    } else null
+    DisposableEffect(viewport) {
+        viewport?.let(viewModel.session::show)
+        onDispose { if (viewport != null) viewModel.session.hide() }
+    }
+    LaunchedEffect(viewport) {
+        if (viewport != null) {
+            delay(READING_STABLE_MS)
+            viewModel.session.checkpoint()
+            delay(READING_IDLE_MS - READING_STABLE_MS)
+            viewModel.session.close()
+        }
+    }
     LaunchedEffect(chapter, layout?.fingerprint, visibleRange, stable, records) {
         if (stable && chapter != null && layout != null && visibleRange != null) {
-            delay(800)
+            delay(READING_STABLE_MS)
             try {
-                memory.recordVisible(chapter, layout.fingerprint, visibleRange)
                 reunion = memory.reunions(chapter, layout.fingerprint, layout.sourceText, visibleRange)
             } catch (cancelled: CancellationException) {
                 throw cancelled

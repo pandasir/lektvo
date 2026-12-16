@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReadingRecapScreen(bookId: String, onBack: () -> Unit, onContinue: () -> Unit, onOpen: (String, Int) -> Unit) {
+fun ReadingRecapScreen(bookId: String, onBack: () -> Unit, onContinue: () -> Unit, onOpen: (String, Int) -> Unit, onOpenMemory: () -> Unit) {
     val app = LocalAppContainer.current
     val scope = rememberCoroutineScope()
     var recap by remember(bookId) { mutableStateOf<ReadingMemoryRepository.ReadingRecap?>(null) }
@@ -28,7 +28,11 @@ fun ReadingRecapScreen(bookId: String, onBack: () -> Unit, onContinue: () -> Uni
     Scaffold(topBar = { TopAppBar(title = { Text("前情回顾") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") } }) }) { pad ->
         val value = recap
         LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 18.dp)) {
-            if (value == null) item { Text("暂无有效阅读会话，先继续阅读即可生成回顾。") }
+            if (value == null) {
+                item { Text("暂无有效阅读会话，先继续阅读即可生成回顾。") }
+                item { Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text("继续阅读") } }
+                item { OutlinedButton(onClick = onOpenMemory, modifier = Modifier.fillMaxWidth()) { Text("去拾遗册补录") } }
+            }
             else {
                 item { Text(if (value.daysAway == 0L) "最近读过" else "相隔 " + value.daysAway + " 天", style = MaterialTheme.typography.titleLarge) }
                 item { Text("有效阅读 " + (value.session?.durationMs?.div(60_000) ?: 0) + " 分钟 · 新读约 " + (value.session?.newChars ?: 0) + " 字") }

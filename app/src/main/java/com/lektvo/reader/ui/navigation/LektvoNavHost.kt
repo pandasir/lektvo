@@ -305,7 +305,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         composable(Routes.MEMORY) { GlobalMemoryScreen(onBack = { navController.navigate(Routes.SHELF) }, onOpenBook = { navController.navigate(Routes.reader(it)) }) }
         composable(Routes.RECAP, arguments = listOf(navArgument("bookId") { type = NavType.StringType })) { entry ->
             val id = entry.arguments?.getString("bookId").orEmpty()
-            ReadingRecapScreen(id, onBack = { navController.popBackStack() }, onContinue = { navController.navigate(Routes.reader(id)) }, onOpen = { bookId, chapter ->
+            ReadingRecapScreen(id, onBack = { navController.popBackStack() }, onContinue = { navController.navigate(Routes.reader(id)) }, onOpenMemory = { navController.navigate("details/$id") }, onOpen = { bookId, chapter ->
                 navController.navigate(Routes.reader(bookId))
                 navController.currentBackStackEntry?.savedStateHandle?.set("jump", chapter)
             })

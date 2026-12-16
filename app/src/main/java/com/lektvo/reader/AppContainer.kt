@@ -70,6 +70,7 @@ class AppContainer(val appContext: Context) {
             engine = bookEngine,
             // 复用同一个 OkHttp 客户端（连接池/调度器共享），不再建第二个
             client = fetcher.client,
+            bitmapBudgetKb = com.lektvo.reader.data.CoverStore.bitmapBudgetKb(appContext),
         ).also { coversRef = it }
     }
 

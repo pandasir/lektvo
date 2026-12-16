@@ -1,6 +1,8 @@
 package com.lektvo.reader.data
 
+import android.app.ActivityManager
 import android.content.ContentResolver
+import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -39,6 +41,8 @@ class CoverStore(
     private val sources: SourceRepository,
     private val engine: BookSourceEngine,
     client: OkHttpClient = HttpFetcher.defaultClient(),
+    /** 封面 / 模板 / 纸纹三类位图共用的缓存预算（KB），见 [bitmapBudgetKb] */
+    bitmapBudgetKb: Int = DEFAULT_BITMAP_BUDGET_KB,
 ) {
     private val http: OkHttpClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -46,39 +50,55 @@ class CoverStore(
         .followRedirects(true)
         .build()
 
-    // 约 8 MiB 内存缓存（按 KB 计）；封面已按 ≤480px 采样，单张约 1.4 MB，够铺满一屏书架
-    private val memory = object : LruCache<String, Bitmap>(8 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    private sealed interface BitmapKey
+    private data class CoverKey(val bookId: String) : BitmapKey
+    private data class TemplateKey(val image: Int, val width: Int) : BitmapKey
+    private data class SceneKey(val image: Int, val width: Int, val height: Int) : BitmapKey
+
+    /**
+     * 封面、装帧模板、纸纹背景共用一个按字节计的 LRU（以前是三个各 8MB 的独立缓存，
+     * 最坏能叠到 24MB）。位图都尽量解成 [Bitmap.Config.HARDWARE]：像素只在显存里存一份，
+     * 不再「Java/native 堆一份 + 渲染线程纹理一份」。
+     */
+    private val bitmaps = object : LruCache<BitmapKey, Bitmap>(bitmapBudgetKb) {
+        override fun sizeOf(key: BitmapKey, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    // 模板按实际显示宽度分桶解码并计入字节预算：原图 576×840 每张近 2MB，
-    // 书架格位只有 ~330px 宽，按需解码可把 7 张模板从 ~13.6MB 降到 ~6MB。
-    private val templates = object : LruCache<Pair<Int, Int>, Bitmap>(8 * 1024) {
-        override fun sizeOf(key: Pair<Int, Int>, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
-    }
-
+    // 模板按实际显示宽度分桶解码：原图 576×840 每张近 2MB，书架格位只有 ~330px 宽。
     internal fun artwork(resources: Resources, image: Int, targetWidthPx: Int): Bitmap {
         val bucket = (((targetWidthPx.coerceIn(144, 576) + 63) / 64) * 64).coerceAtMost(576)
-        val key = image to bucket
-        templates.get(key)?.let { return it }
+        val key = TemplateKey(image, bucket)
+        bitmaps.get(key)?.let { return it }
         val bitmap = decodeTemplate(resources, image, bucket)
-        templates.put(key, bitmap)
+        bitmaps.put(key, bitmap)
         return bitmap
     }
 
-    // 纸纹背景也是全屏大图（1488×696 / 1648×1408），按显示尺寸解码并共享缓存，
-    // 避免每次进入详情/继续阅读卡片都解出数 MB 的 ARGB_8888 位图。
-    private val paperScenes = object : LruCache<String, Bitmap>(8 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
-    }
-
+    // 纸纹背景也是全屏大图（1488×696 / 1648×1408），按显示尺寸解码并共享缓存。
     internal fun paperScene(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? {
         if (boxWidth <= 0 || boxHeight <= 0) return null
-        val key = "$image:$boxWidth:$boxHeight"
-        paperScenes.get(key)?.let { return it }
+        val key = SceneKey(image, boxWidth, boxHeight)
+        bitmaps.get(key)?.let { return it }
         val bitmap = decodePaperScene(resources, image, boxWidth, boxHeight) ?: return null
-        paperScenes.put(key, bitmap)
+        bitmaps.put(key, bitmap)
         return bitmap
+    }
+
+    /**
+     * 取封面主色。HARDWARE 位图不能直接读像素，先拷一份软件位图再缩到 4×4 取样，
+     * 临时拷贝用完即回收。
+     */
+    internal fun sampleColor(bitmap: Bitmap): Int {
+        val readable = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return 0
+        } else {
+            bitmap
+        }
+        val small = Bitmap.createScaledBitmap(readable, 4, 4, true)
+        val color = small.getPixel(1, 1)
+        if (small !== readable && small !== bitmap) small.recycle()
+        if (readable !== bitmap) readable.recycle()
+        return color
     }
 
     internal val lettering = object : LruCache<List<Any?>, android.graphics.drawable.Drawable>(8 * 1024) {
@@ -95,7 +115,7 @@ class CoverStore(
     val revisions: StateFlow<Map<String, Long>> = _revisions.asStateFlow()
 
     /** 同步读取内存缓存，供 Compose 首次组合免闪烁展示。 */
-    fun peekMemory(bookId: String): Bitmap? = memory.get(bookId)
+    fun peekMemory(bookId: String): Bitmap? = bitmaps.get(CoverKey(bookId))
 
     /** 检查磁盘是否已有封面（自定义封面或已缓存的网络封面）。 */
     fun hasLocalCover(bookId: String): Boolean {
@@ -113,18 +133,18 @@ class CoverStore(
         sourceId: String? = null,
         sourceBookUrl: String? = null,
     ): Bitmap? {
-        memory.get(bookId)?.let { return it }
+        bitmaps.get(CoverKey(bookId))?.let { return it }
 
         val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
         return mutex.withLock {
-            memory.get(bookId)?.let { return@withLock it }
+            bitmaps.get(CoverKey(bookId))?.let { return@withLock it }
 
             withContext(Dispatchers.IO) {
                 // 1. 磁盘缓存
                 val diskFile = files.coverFile(bookId)
                 if (diskFile.isFile && diskFile.length() > 0L) {
                     decodeSampledFile(diskFile, MAX_COVER_PX)?.let { bmp ->
-                        memory.put(bookId, bmp)
+                        bitmaps.put(CoverKey(bookId), bmp)
                         return@withContext bmp
                     }
                     // 文件损坏则清理掉，避免下次继续命中坏文件
@@ -153,7 +173,7 @@ class CoverStore(
                 }
 
                 writeAtomically(diskFile, bytes)
-                memory.put(bookId, bitmap)
+                bitmaps.put(CoverKey(bookId), bitmap)
                 bumpRevision(bookId)
                 bitmap
             }
@@ -169,7 +189,9 @@ class CoverStore(
                     contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 }.getOrNull() ?: return@withContext false
 
-                val bitmap = decodeSampledBytes(rawBytes, MAX_CUSTOM_PX) ?: return@withContext false
+                // 要 JPEG 压缩，这里必须是软件位图；压完再转成 HARDWARE 放进缓存
+                val bitmap = decodeSampledBytes(rawBytes, MAX_CUSTOM_PX, hardware = false)
+                    ?: return@withContext false
                 val encoded = ByteArrayOutputStream().use { out ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
                     out.toByteArray()
@@ -178,7 +200,7 @@ class CoverStore(
                 if (!writeAtomically(target, encoded)) return@withContext false
 
                 books.setCoverMode(bookId, "custom")
-                memory.put(bookId, bitmap)
+                bitmaps.put(CoverKey(bookId), bitmap.toHardware())
                 bumpRevision(bookId)
                 true
             }
@@ -191,7 +213,7 @@ class CoverStore(
                 books.setCoverMode(bookId, if (automatic) null else "generated", template)
                 if (automatic) {
                     files.coverFile(bookId).delete()
-                    memory.remove(bookId)
+                    bitmaps.remove(CoverKey(bookId))
                     backfilledIds.remove(bookId)
                 }
                 bumpRevision(bookId)
@@ -203,14 +225,12 @@ class CoverStore(
 
     /** 系统内存紧张时释放位图缓存（下一次显示会从磁盘重新解码，成本约几毫秒）。 */
     fun trimMemory() {
-        memory.evictAll()
+        bitmaps.evictAll()
         lettering.evictAll()
-        templates.evictAll()
-        paperScenes.evictAll()
     }
 
     fun evict(bookId: String) {
-        memory.remove(bookId)
+        bitmaps.remove(CoverKey(bookId))
         backfilledIds.remove(bookId)
     }
 
@@ -274,27 +294,45 @@ class CoverStore(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
-        }
-        return BitmapFactory.decodeFile(file.absolutePath, opts)
+        val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        return BitmapFactory.decodeFile(file.absolutePath, sampledOptions(sample, hardware = true))
+            ?: BitmapFactory.decodeFile(file.absolutePath, sampledOptions(sample, hardware = false))?.toHardware()
     }
 
-    private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+    private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int, hardware: Boolean = true): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        if (hardware) {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sampledOptions(sample, hardware = true))
+                ?.let { return it }
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sampledOptions(sample, hardware = false))
+        return if (hardware) decoded?.toHardware() else decoded
     }
 
-    private fun decodeTemplate(resources: Resources, image: Int, targetWidth: Int): Bitmap {
+    private fun sampledOptions(sample: Int, hardware: Boolean) = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        if (hardware) inPreferredConfig = Bitmap.Config.HARDWARE
+    }
+
+    /** 转成只存在显存里的 HARDWARE 位图；不支持时原样返回软件位图。 */
+    private fun Bitmap.toHardware(): Bitmap {
+        if (config == Bitmap.Config.HARDWARE) return this
+        val hardware = runCatching { copy(Bitmap.Config.HARDWARE, false) }.getOrNull() ?: return this
+        recycle()
+        return hardware
+    }
+
+    private fun decodeTemplate(resources: Resources, image: Int, targetWidth: Int): Bitmap =
+        decodeTemplateRaw(resources, image, targetWidth).toHardware()
+
+    private fun decodeTemplateRaw(resources: Resources, image: Int, targetWidth: Int): Bitmap {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(resources, image)
+            // 默认分配器通常直接给 HARDWARE 位图，免去再拷一次
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val srcWidth = info.size.width
                 val srcHeight = info.size.height
                 if (srcWidth > targetWidth && srcWidth > 0 && srcHeight > 0) {
@@ -320,12 +358,14 @@ class CoverStore(
         return scaled
     }
 
-    private fun decodePaperScene(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? {
+    private fun decodePaperScene(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? =
+        decodePaperSceneRaw(resources, image, boxWidth, boxHeight)?.toHardware()
+
+    private fun decodePaperSceneRaw(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             return runCatching {
                 val source = ImageDecoder.createSource(resources, image)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     val srcWidth = info.size.width
                     val srcHeight = info.size.height
                     if (srcWidth > 0 && srcHeight > 0) {
@@ -376,10 +416,22 @@ class CoverStore(
         return sample
     }
 
-    private companion object {
+    companion object {
         // 书架最大格位约 110dp（本机 ≈385px），384 已够清晰；比 480 少占约 36% 位图内存
-        const val MAX_COVER_PX = 384
-        const val MAX_CUSTOM_PX = 640
-        const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 // 5 MiB
+        private const val MAX_COVER_PX = 384
+        private const val MAX_CUSTOM_PX = 640
+        private const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 // 5 MiB
+        private const val DEFAULT_BITMAP_BUDGET_KB = 12 * 1024
+
+        /**
+         * 位图缓存总预算：取应用内存等级的 1/12，限制在 8–16MB（低内存设备最多 8MB）。
+         * 一屏书架约 15 张封面 + 7 张模板 + 1 张纸纹，在 12MB 左右。
+         */
+        fun bitmapBudgetKb(context: Context): Int {
+            val manager = context.getSystemService(ActivityManager::class.java)
+                ?: return DEFAULT_BITMAP_BUDGET_KB
+            val ceiling = if (manager.isLowRamDevice) 8 * 1024 else 16 * 1024
+            return (manager.memoryClass * 1024 / 12).coerceIn(8 * 1024, ceiling)
+        }
     }
 }

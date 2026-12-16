@@ -1090,9 +1090,21 @@ private fun ScrollReader(
                             if (delta != 0f) scope.launch { scrollState.scrollBy(delta) }
                         }),
             ) {
-                drawIntoCanvas { canvas ->
-                    paginated.chapter.drawSelection(canvas.nativeCanvas, selection)
-                    paginated.drawChapter(canvas.nativeCanvas)
+                // 整章高度的 Canvas 若不裁剪，StaticLayout 会把全章每一行都录进 RenderNode
+                // （长章节可达数 MB）。这里只裁出视口附近的一段，draw() 会据裁剪区只画可见行；
+                // 在绘制阶段读 scrollState.value，滚动时只触发重绘、不触发重组。
+                val viewport = if (viewportPx > 0f) viewportPx else size.height
+                val margin = viewport / 4f
+                // Canvas 顶部在滚动内容里位于上内边距之下
+                val visibleTop = scrollState.value - paginated.verticalPaddingPx - margin
+                clipRect(
+                    top = visibleTop.coerceAtLeast(0f),
+                    bottom = (visibleTop + viewport + margin * 2).coerceAtMost(size.height),
+                ) {
+                    drawIntoCanvas { canvas ->
+                        paginated.chapter.drawSelection(canvas.nativeCanvas, selection)
+                        paginated.drawChapter(canvas.nativeCanvas)
+                    }
                 }
             }
         }

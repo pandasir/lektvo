@@ -210,7 +210,7 @@ fun BookCover(
         if (onTint != null) LaunchedEffect(bitmap, jacket, targetWidth) {
             val color = withContext(Dispatchers.Default) {
                 val sample = bitmap ?: store.artwork(container.appContext.resources, jacket.image, targetWidth)
-                Bitmap.createScaledBitmap(sample, 4, 4, true).getPixel(1, 1)
+                store.sampleColor(sample)
             }
             onTint(Color(color))
         }

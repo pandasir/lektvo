@@ -18,6 +18,8 @@ class ChapterLayout(
     val partial: Boolean,
     val sealCenter: Float? = null,
     val density: Float = 1f,
+    val sourceText: String = "",
+    val fingerprint: String = "",
 ) {
     val layoutHeight: Float get() = layout.height.toFloat()
 }

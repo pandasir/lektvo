@@ -1,0 +1,275 @@
+package com.lektvo.reader.data
+
+import androidx.room.withTransaction
+import com.lektvo.reader.data.db.*
+import com.lektvo.reader.data.source.ChapterCache
+import com.lektvo.reader.domain.memory.*
+import com.lektvo.reader.domain.model.Chapter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+class ReadingMemoryRepository(
+    private val db: LektvoDatabase,
+    private val books: BookRepository,
+    private val local: LocalTxtSource,
+    private val cache: ChapterCache,
+) {
+    private val dao = db.readingMemoryDao()
+    private val round = FIRST_READING_ROUND
+
+    fun observe(bookId: String) = dao.observe(bookId, round)
+    suspend fun find(bookId: String, recordId: String) = dao.record(recordId)?.takeIf { it.bookId == bookId }
+    suspend fun delete(record: ReadingMemoryEntity) = dao.deleteRecord(record.id)
+    suspend fun save(record: ReadingMemoryEntity, editing: Boolean) = db.withTransaction {
+        if (editing) {
+            val current = checkNotNull(dao.record(record.id))
+            check(dao.updateRecord(record.copy(anchor = current.anchor, archivedAt = current.archivedAt)) == 1)
+        } else {
+            val anchor = record.anchor
+            val chapter = db.chapterDao().find(record.bookId, anchor.chapterOrdinal)?.toDomain()
+            check(chapter != null && chapter.memoryKey() == anchor.chapterKey)
+            merge(chapter, anchor.fingerprint, TextRange(anchor.start, anchor.endExclusive), manual = false)
+            dao.insertRecord(record)
+        }
+    }
+
+    suspend fun archive(record: ReadingMemoryEntity) = db.withTransaction {
+        val current = dao.record(record.id) ?: return@withTransaction
+        val now = System.currentTimeMillis()
+        dao.updateRecord(current.copy(archivedAt = now, updatedAt = now))
+    }
+
+    suspend fun relink(record: ReadingMemoryEntity, anchor: TextAnchor) = db.withTransaction {
+        val current = checkNotNull(dao.record(record.id))
+        val chapter = db.chapterDao().find(record.bookId, anchor.chapterOrdinal)?.toDomain()
+        check(chapter != null && chapter.memoryKey() == anchor.chapterKey)
+        merge(chapter, anchor.fingerprint, TextRange(anchor.start, anchor.endExclusive), manual = false)
+        check(dao.updateRecord(current.copy(anchor = anchor, updatedAt = System.currentTimeMillis())) == 1)
+    }
+
+    suspend fun loadLocal(chapter: Chapter): String? = withContext(Dispatchers.IO) {
+        try {
+            val url = chapter.remoteUrl
+            if (url == null) local.load(chapter).takeIf(String::isNotEmpty)
+            else cache.read(chapter.bookId, url)
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    suspend fun recordVisible(chapter: Chapter, fingerprint: String, range: TextRange) {
+        db.withTransaction {
+            val actual = db.chapterDao().find(chapter.bookId, chapter.ordinal)?.toDomain()
+            if (actual?.memoryKey() == chapter.memoryKey()) merge(chapter, fingerprint, range, manual = false)
+        }
+    }
+
+    private suspend fun merge(chapter: Chapter, fingerprint: String, range: TextRange, manual: Boolean) {
+        val book = chapter.bookId
+        val key = chapter.memoryKey()
+        val touching = dao.touching(book, round, key, fingerprint, manual, range.start, range.end)
+        if (touching.any { it.start <= range.start && it.endExclusive >= range.end }) return
+        dao.deleteTouching(book, round, key, fingerprint, manual, range.start, range.end)
+        dao.insertRange(ReadRangeEntity(book, round, key, fingerprint, manual,
+            minOf(range.start, touching.minOfOrNull { it.start } ?: range.start),
+            maxOf(range.end, touching.maxOfOrNull { it.endExclusive } ?: range.end)))
+    }
+
+    suspend fun supplement(bookId: String, first: Int, last: Int): Int = withContext(Dispatchers.IO) {
+        var count = 0
+        for (chapter in books.chapters(bookId).filter { it.ordinal in first..last }) {
+            currentCoroutineContext().ensureActive()
+            val text = loadLocal(chapter) ?: continue
+            if (text.isEmpty()) continue
+            val fingerprint = chapterFingerprint(text)
+            db.withTransaction {
+                if (db.chapterDao().find(bookId, chapter.ordinal)?.toDomain()?.memoryKey() == chapter.memoryKey()) {
+                    merge(chapter, fingerprint, TextRange(0, text.length), manual = true)
+                    count++
+                }
+            }
+        }
+        count
+    }
+
+    suspend fun withdraw(bookId: String) = dao.clearManual(bookId, round)
+
+    private fun validRanges(rows: List<ReadRangeEntity>, fingerprint: String, length: Int) =
+        rows.asSequence().filter { it.fingerprint == fingerprint && it.endExclusive <= length }
+            .map { TextRange(it.start, it.endExclusive) }.toList().coalesce()
+
+    data class Match(val chapter: Chapter, val anchor: TextAnchor, val snippet: String)
+    data class SearchBatch(val matches: List<Match> = emptyList(), val incomplete: Boolean = false)
+    data class SearchBoundary(val chapter: Chapter, val offset: Int) {
+        fun restrict(candidate: Chapter, range: TextRange): TextRange? = when {
+            candidate.ordinal < chapter.ordinal -> range
+            candidate.memoryKey() == chapter.memoryKey() -> range.before(offset)
+            else -> null
+        }
+    }
+
+    data class Passage(val chapter: Chapter, val range: TextRange, val text: String, val offset: Int, val fingerprint: String,
+                       val searchBoundary: SearchBoundary? = null)
+
+    suspend fun commitPosition(bookId: String, passage: Passage, offset: Int): Pair<Chapter, String> =
+        withContext(Dispatchers.IO) {
+            val key = passage.chapter.memoryKey()
+            val chapter = checkNotNull(books.chapters(bookId).singleOrNull { it.memoryKey() == key })
+            val text = checkNotNull(loadLocal(chapter))
+            check(chapterFingerprint(text) == passage.fingerprint && offset in passage.range.start until passage.range.end)
+            db.withTransaction {
+                check(db.chapterDao().find(bookId, chapter.ordinal)?.toDomain()?.memoryKey() == key)
+                val rows = dao.ranges(bookId, round).filter { it.chapterKey == key }
+                check(validRanges(rows, passage.fingerprint, text.length).any { offset in it.start until it.end })
+                books.saveProgress(bookId, chapter.ordinal, offset, chapter.remoteUrl)
+            }
+            chapter to text
+        }
+
+    fun search(chapter: Chapter, before: Int, keyword: String) = flow {
+        val word = keyword.trim()
+        if (word.isEmpty()) return@flow
+        val ranges = dao.ranges(chapter.bookId, round).groupBy { it.chapterKey }
+        val chapters = books.chapters(chapter.bookId)
+        val origin = chapters.firstOrNull { it.memoryKey() == chapter.memoryKey() } ?: return@flow
+        val knownKeys = chapters.mapTo(hashSetOf()) { it.memoryKey() }
+        if (ranges.keys.any { it !in knownKeys }) emit(SearchBatch(incomplete = true))
+        for (candidate in chapters.asReversed()) {
+            currentCoroutineContext().ensureActive()
+            if (candidate.ordinal > origin.ordinal) continue
+            val rows = ranges[candidate.memoryKey()] ?: continue
+            val text = loadLocal(candidate)
+            if (!books.exists(chapter.bookId)) return@flow
+            val fingerprint = text?.let(::chapterFingerprint)
+            if (text == null || fingerprint == null) {
+                emit(SearchBatch(incomplete = true))
+                continue
+            }
+            val matches = mutableListOf<Match>()
+            for (range in validRanges(rows, fingerprint, text.length)) {
+                val bound = if (candidate.ordinal == origin.ordinal) range.before(before) ?: continue else range
+                var start = text.indexOf(word, bound.start)
+                while (start >= 0 && start <= bound.end - word.length) {
+                    currentCoroutineContext().ensureActive()
+                    val hit = TextRange(start, start + word.length)
+                    val anchor = anchor(candidate, text, fingerprint, hit, bound)
+                    matches.add(Match(candidate, anchor, anchor.before + anchor.excerpt + anchor.after))
+                    start = text.indexOf(word, hit.end)
+                }
+            }
+            if (matches.isNotEmpty() || rows.any { it.fingerprint != fingerprint }) {
+                if (!books.exists(chapter.bookId)) return@flow
+                emit(SearchBatch(matches.asReversed(), incomplete = rows.any { it.fingerprint != fingerprint }))
+            }
+        }
+    }.buffer(0).flowOn(Dispatchers.IO).takeWhile { books.exists(chapter.bookId) }
+
+    suspend fun makeAnchor(chapter: Chapter, fingerprint: String, text: String, selection: TextRange): TextAnchor {
+        val range = validRanges(dao.ranges(chapter.bookId, round).filter { it.chapterKey == chapter.memoryKey() },
+            fingerprint, text.length).firstOrNull { it.contains(selection) } ?: selection
+        return anchor(chapter, text, fingerprint, selection, range)
+    }
+
+    private fun anchor(chapter: Chapter, text: String, hash: String, hit: TextRange, allowed: TextRange): TextAnchor =
+        TextAnchor(chapter.memoryKey(), chapter.title, chapter.ordinal, hash, hit.start, hit.end,
+            text.substring(hit.start, hit.end),
+            text.substring(safeStart(text, maxOf(allowed.start, hit.start - 24)), hit.start),
+            text.substring(hit.end, safeEnd(text, minOf(allowed.end, hit.end + 24))))
+
+    suspend fun passage(bookId: String, anchor: TextAnchor, searchBoundary: SearchBoundary? = null): Passage? = withContext(Dispatchers.IO) {
+        val chapters = books.chapters(bookId)
+        val boundary = if (searchBoundary == null) null else {
+            val current = chapters.singleOrNull { it.memoryKey() == searchBoundary.chapter.memoryKey() }
+                ?: return@withContext null
+            searchBoundary.copy(chapter = current)
+        }
+        val original = chapters.firstOrNull { it.memoryKey() == anchor.chapterKey }
+        val rows = dao.ranges(bookId, round).groupBy { it.chapterKey }
+        val originalText = original?.let { loadLocal(it) }
+        if (original != null && originalText != null && chapterFingerprint(originalText) == anchor.fingerprint &&
+            anchor.start in originalText.indices && anchor.endExclusive in (anchor.start + 1)..originalText.length &&
+            originalText.substring(anchor.start, anchor.endExclusive) == anchor.excerpt) {
+            val range = validRanges(rows[anchor.chapterKey].orEmpty(), anchor.fingerprint, originalText.length)
+                .mapNotNull { if (boundary == null) it else boundary.restrict(original, it) }
+                .firstOrNull { it.contains(TextRange(anchor.start, anchor.endExclusive)) }
+            return@withContext range?.let { Passage(original, it, originalText.substring(it.start, it.end), anchor.start, anchor.fingerprint, boundary) }
+        }
+        if (boundary != null) return@withContext null
+        val candidates = if (anchor.chapterKey.startsWith("txt:")) chapters else listOfNotNull(original)
+        var match: Passage? = null
+        for (chapter in candidates) {
+            currentCoroutineContext().ensureActive()
+            val text = (if (chapter == original) originalText else loadLocal(chapter)) ?: continue
+            val hash = chapterFingerprint(text)
+            val allowed = validRanges(rows[chapter.memoryKey()].orEmpty(), hash, text.length)
+            if (anchor.excerpt.isEmpty()) continue
+            var start = text.indexOf(anchor.excerpt)
+            while (start >= 0) {
+                val end = start + anchor.excerpt.length
+                if (start >= anchor.before.length && text.regionMatches(start - anchor.before.length, anchor.before, 0, anchor.before.length) &&
+                    text.regionMatches(end, anchor.after, 0, anchor.after.length)) {
+                    if (match != null) return@withContext null
+                    val range = allowed.firstOrNull { it.contains(TextRange(start, end)) } ?: return@withContext null
+                    match = Passage(chapter, range, text.substring(range.start, range.end), start, hash)
+                }
+                start = text.indexOf(anchor.excerpt, start + 1)
+            }
+        }
+        match
+    }
+
+    suspend fun adjacent(passage: Passage, forward: Boolean): Passage? = withContext(Dispatchers.IO) {
+        val chapter = passage.chapter
+        val current = loadLocal(chapter) ?: return@withContext null
+        if (chapterFingerprint(current) != passage.fingerprint) return@withContext null
+        if (if (forward) passage.range.end != current.length else passage.range.start != 0) return@withContext null
+        val next = books.chapter(chapter.bookId, chapter.ordinal + if (forward) 1 else -1) ?: return@withContext null
+        val text = loadLocal(next) ?: return@withContext null
+        val rows = dao.ranges(chapter.bookId, round).filter { it.chapterKey == next.memoryKey() }
+        val fingerprint = chapterFingerprint(text)
+        val boundary = passage.searchBoundary
+        val ranges = validRanges(rows, fingerprint, text.length)
+            .mapNotNull { if (boundary == null) it else boundary.restrict(next, it) }
+        val range = if (forward) ranges.firstOrNull { it.start == 0 } else ranges.lastOrNull { it.end == text.length }
+        range?.let { Passage(next, it, text.substring(it.start, it.end), if (forward) it.start else it.end - 1, fingerprint, boundary) }
+    }
+
+    suspend fun reunions(chapter: Chapter, fingerprint: String, text: String, visible: TextRange): List<ReadingMemoryEntity> =
+        db.withTransaction {
+            val ordinals = books.chapters(chapter.bookId).associate { it.memoryKey() to it.ordinal }
+            val key = chapter.memoryKey()
+            dao.records(chapter.bookId, round).filter { record ->
+                if (record.kind != "clue" || record.archivedAt != null || !record.reminders) return@filter false
+                val origin = ordinals[record.anchor.chapterKey] ?: return@filter false
+                if (chapter.ordinal <= origin) return@filter false
+                val occurrences = dao.occurrences(record.id)
+                val existing = occurrences.firstOrNull { it.chapterKey == key }
+                if (existing != null) return@filter existing.fingerprint == fingerprint &&
+                    visible.contains(TextRange(existing.start, existing.endExclusive))
+                val latest = maxOf(origin, occurrences.maxOfOrNull { ordinals[it.chapterKey] ?: origin } ?: origin)
+                if (chapter.ordinal - latest < record.interval) return@filter false
+                val hit = record.keywordList().mapNotNull { word ->
+                    val start = text.indexOf(word, visible.start)
+                    if (start >= 0 && start <= visible.end - word.length) TextRange(start, start + word.length) else null
+                }.minByOrNull { it.start } ?: return@filter false
+                dao.insertOccurrence(MemoryOccurrenceEntity(record.id, key, fingerprint, hit.start, hit.end, System.currentTimeMillis()))
+                true
+            }
+        }
+
+    private fun safeStart(text: String, offset: Int) =
+        if (offset in 1 until text.length && text[offset].isLowSurrogate()) offset + 1 else offset
+
+    private fun safeEnd(text: String, offset: Int) =
+        if (offset in 1 until text.length && text[offset].isLowSurrogate()) offset - 1 else offset
+}
+
+fun ReadingMemoryEntity.keywordList(): List<String> = keywords.lineSequence().map(String::trim)
+    .filter(String::isNotEmpty).distinct().toList()

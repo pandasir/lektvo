@@ -122,6 +122,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
+import com.lektvo.reader.data.ReadingMemoryRepository
+import com.lektvo.reader.data.db.ReadingMemoryEntity
+import com.lektvo.reader.data.db.TextAnchor
+import com.lektvo.reader.domain.memory.FIRST_READING_ROUND
+import com.lektvo.reader.domain.memory.TextRange
+import com.lektvo.reader.domain.reader.visibleText
+import kotlinx.coroutines.CancellationException
+import java.util.UUID
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.Paginated
@@ -146,7 +164,7 @@ private object ReaderHints {
     var shown: Boolean = false
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     viewModel: ReaderViewModel,
@@ -155,12 +173,47 @@ fun ReaderScreen(
     selectedChapter: Int? = null,
     onConsumed: () -> Unit = {},
     onPreviewAdded: (String) -> Unit = {},
+    relinkRecordId: String? = null,
+    restoreMemoryPosition: Boolean = false,
+    onMemoryPositionRestored: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val addPreview = if (state.previewTitle != null) viewModel::addPreviewToShelf else null
-    LaunchedEffect(state.addedBookId) {
-        state.addedBookId?.let(onPreviewAdded)
+    val memory = viewModel.readingMemory
+    val chapter = state.chapters.getOrNull(state.chapterIndex)
+    val layout = state.paginated?.chapter
+    var selection by remember(chapter, layout?.fingerprint) { mutableStateOf<TextRange?>(null) }
+    var selectionPage by remember(chapter, layout?.fingerprint) { mutableStateOf<Int?>(null) }
+    var pageDragging by remember { mutableStateOf(false) }
+    LaunchedEffect(selection == null) { if (selection == null) selectionPage = null }
+    var editor by remember { mutableStateOf<ReadingMemoryEntity?>(null) }
+    var pendingEditor by remember { mutableStateOf<String?>(null) }
+    var askToAdd by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf(false) }
+    var bookOpen by remember { mutableStateOf(false) }
+    var reunionOpen by remember { mutableStateOf(false) }
+    var relink by remember { mutableStateOf<ReadingMemoryEntity?>(null) }
+    var passage by remember { mutableStateOf<ReadingMemoryRepository.Passage?>(null) }
+    var scrollSample by remember { mutableStateOf<Pair<Paginated, TextRange?>?>(null) }
+    val scrollRange = scrollSample?.takeIf { it.first === state.paginated }?.second
+    var reunion by remember(chapter, layout?.fingerprint, state.pageIndex, scrollRange) {
+        mutableStateOf(emptyList<ReadingMemoryEntity>())
+    }
+    LaunchedEffect(relinkRecordId, chapter?.bookId) {
+        val id = chapter?.bookId ?: return@LaunchedEffect
+        val recordId = relinkRecordId ?: return@LaunchedEffect
+        relink = memory.find(id, recordId)
+        if (relink != null) snackbar.showSnackbar("找到原文后长按选择要关联的文字")
+    }
+    LaunchedEffect(restoreMemoryPosition) {
+        if (restoreMemoryPosition) {
+            viewModel.restoreMemoryPosition()
+            onMemoryPositionRestored()
+        }
+    }
+    LaunchedEffect(state.addedBookId, pendingEditor) {
+        if (pendingEditor == null) state.addedBookId?.let(onPreviewAdded)
     }
     LaunchedEffect(state.addPreviewError) {
         state.addPreviewError?.let {
@@ -182,8 +235,12 @@ fun ReaderScreen(
     var settingsTab by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var foreground by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            foreground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             if (event == Lifecycle.Event.ON_STOP) viewModel.onStop()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -234,7 +291,9 @@ fun ReaderScreen(
     // 滚动模式下的按屏滚动回调，由 ScrollReader 注册
     val scrollFlip = remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
+    val panelOpen = editor != null || askToAdd || state.addingPreview || search || (bookOpen && relink == null) || reunionOpen || passage != null
     val flip: (Boolean) -> Unit = flip@{ forward ->
+        if (selection != null || panelOpen) return@flip
         if (state.settings.flipMode == FlipMode.SCROLL) {
             scrollFlip.value?.invoke(forward)
             return@flip
@@ -249,6 +308,16 @@ fun ReaderScreen(
         )
     }
     val currentFlip by rememberUpdatedState(flip)
+    val onReaderTap by rememberUpdatedState<(Offset, Int) -> Unit>({ offset, width ->
+        val third = width / 3f
+        when {
+            state.addingPreview -> Unit
+            selection != null -> selection = null
+            offset.x < third -> currentFlip(false)
+            offset.x > width - third -> currentFlip(true)
+            else -> viewModel.toggleControls()
+        }
+    })
 
     DisposableEffect(state.settings.volumeKeyFlip) {
         if (state.settings.volumeKeyFlip) {
@@ -263,6 +332,9 @@ fun ReaderScreen(
 
     BackHandler {
         when {
+            state.addingPreview -> Unit
+            selection != null -> selection = null
+            relink != null -> relink = null
             state.settingsOpen -> viewModel.closeSettings()
             state.tocOpen -> viewModel.closeToc()
             state.controlsVisible -> viewModel.hideControls()
@@ -279,6 +351,69 @@ fun ReaderScreen(
         }
     }
 
+    val paginated = state.paginated
+    val visibleRange = if (state.settings.flipMode == FlipMode.SCROLL) scrollRange else remember(paginated, state.pageIndex) {
+        val page = paginated?.pages?.getOrNull(state.pageIndex)
+        page?.let { paginated.chapter.visibleText(it.top, minOf(it.top + paginated.pageHeight, paginated.lines[it.endLine].bottom)) }
+    }
+    val stable = foreground && !panelOpen && selection == null && !state.controlsVisible && !state.settingsOpen &&
+        !state.tocOpen && !showHint && state.boundaryHint == null && !pageDragging &&
+        turner.outgoing == null && state.previewTitle == null
+    val stampInMargin = state.settings.horizontalPaddingDp >= 20f
+    val reunionName = reunion.joinToString("、") { it.keywords.replace('\n', '、') }
+    val records by remember(chapter?.bookId, state.previewTitle) {
+        if (chapter != null && state.previewTitle == null) memory.observe(chapter.bookId)
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(emptyList())
+    LaunchedEffect(chapter, layout?.fingerprint, visibleRange, stable, records) {
+        if (stable && chapter != null && layout != null && visibleRange != null) {
+            delay(800)
+            try {
+                memory.recordVisible(chapter, layout.fingerprint, visibleRange)
+                reunion = memory.reunions(chapter, layout.fingerprint, layout.sourceText, visibleRange)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("ReadingMemory", "Could not record visible text", failure)
+            }
+        }
+    }
+
+    fun openEditor(kind: String) {
+        search = false
+        pendingEditor = kind
+        if (state.previewTitle != null && state.addedBookId == null) askToAdd = true
+    }
+    LaunchedEffect(pendingEditor, state.addedBookId) {
+        val kind = pendingEditor ?: return@LaunchedEffect
+        val id = if (state.previewTitle != null) state.addedBookId ?: return@LaunchedEffect else chapter?.bookId
+        val range = selection
+        if (id != null && range != null && layout != null && chapter != null) {
+            try {
+                val anchor = memory.makeAnchor(chapter.copy(bookId = id), layout.fingerprint, layout.sourceText, range)
+                val now = System.currentTimeMillis()
+                editor = ReadingMemoryEntity(UUID.randomUUID().toString(), id, FIRST_READING_ROUND, anchor, kind,
+                    anchor.excerpt.takeIf { kind == "clue" }.orEmpty(), "", "", true, 1, null, now, now)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingEditor = null
+                snackbar.showSnackbar("无法定位选中的原文")
+            }
+        } else pendingEditor = null
+    }
+    suspend fun openPassage(anchor: TextAnchor, boundary: ReadingMemoryRepository.SearchBoundary? = null): Boolean {
+        val id = chapter?.bookId ?: return false
+        return try {
+            val found = memory.passage(id, anchor, boundary) ?: return false
+            viewModel.persistProgress()
+            passage = found
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { false }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(palette.background)) {
         Column(
             modifier = Modifier
@@ -286,12 +421,7 @@ fun ReaderScreen(
                 .safeDrawingPadding()
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
-                        val third = size.width / 3f
-                        when {
-                            offset.x < third -> currentFlip(false)
-                            offset.x > size.width - third -> currentFlip(true)
-                            else -> viewModel.toggleControls()
-                        }
+                        onReaderTap(offset, size.width)
                     }
                 },
         ) {
@@ -349,15 +479,64 @@ fun ReaderScreen(
                             onPastStart = { viewModel.prevPage() },
                             onNearEnd = { viewModel.nextPage() },
                             onScrollTo = viewModel::onScrollTo,
+                            selection = selection,
+                            canSelect = !panelOpen && !state.controlsVisible,
+                            onSelect = { selection = it },
+                            onTap = onReaderTap,
+                            onVisible = { sampledLayout, range -> scrollSample = sampledLayout to range },
                         )
 
                         else -> PagedReader(
-                            state = state,
+                            state = state.copy(pageIndex = selectionPage ?: state.pageIndex),
                             paginated = paginated,
                             palette = palette,
                             turner = turner,
                             onFlip = flip,
+                            selection = selection,
+                            canSelect = !panelOpen && !state.controlsVisible && turner.outgoing == null,
+                            onSelect = { selection = it },
+                            onTap = onReaderTap,
+                            onSelectionPage = { selectionPage = it },
+                            onPageDragging = { pageDragging = it },
                         )
+                    }
+                }
+                if (stampInMargin && reunion.isNotEmpty() && selection == null && !panelOpen && !state.controlsVisible) {
+                    TextButton(onClick = { reunionOpen = true }, modifier = Modifier.align(Alignment.CenterEnd)
+                        .width(state.settings.horizontalPaddingDp.dp)
+                        .semantics { contentDescription = "本页留意 · " + reunionName }, contentPadding = PaddingValues(0.dp)) {
+                        Text("逢", color = Color(0xffb85442))
+                    }
+                }
+                val selected = selection
+                if (selected != null && layout != null && !panelOpen) {
+                    val excerpt = layout.sourceText.substring(selected.start, selected.end)
+                    androidx.compose.material3.Surface(Modifier.align(Alignment.TopCenter), color = palette.surface) {
+                        FlowRow {
+                            TextButton(onClick = {
+                                val manager = view.context.getSystemService(android.content.ClipboardManager::class.java)
+                                manager?.setPrimaryClip(android.content.ClipData.newPlainText("原文", excerpt))
+                            }) { Text("复制", color = palette.text) }
+                            val record = relink
+                            if (record != null && chapter != null) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        try {
+                                            val anchor = memory.makeAnchor(chapter, layout.fingerprint, layout.sourceText, selected)
+                                            memory.relink(record, anchor)
+                                            selection = null
+                                            relink = null
+                                            if (relinkRecordId != null) onBack()
+                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { snackbar.showSnackbar("重新关联失败") }
+                                    }
+                                }) { Text("关联这段原文", color = palette.text) }
+                            } else {
+                                TextButton(onClick = { search = true }, enabled = state.previewTitle == null) { Text("回溯", color = palette.text) }
+                                TextButton(onClick = { openEditor("clue") }) { Text("留意", color = palette.text) }
+                                TextButton(onClick = { openEditor("note") }) { Text("眉批", color = palette.text) }
+                            }
+                        }
                     }
                 }
             }
@@ -393,6 +572,7 @@ fun ReaderScreen(
                     viewModel.jumpToChapter((state.chapterIndex + 1).coerceAtMost(state.chapters.lastIndex))
                 },
                 onHide = viewModel::hideControls,
+                onReunion = if (reunion.isNotEmpty() && !stampInMargin) ({ viewModel.hideControls(); reunionOpen = true }) else null,
             )
         }
 
@@ -432,9 +612,7 @@ fun ReaderScreen(
                 onDismiss = viewModel::closeToc,
             )
         }
-        if (addPreview != null) {
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
-        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
 
     if (state.settingsOpen) {
@@ -445,10 +623,59 @@ fun ReaderScreen(
             onTabChange = { settingsTab = it },
             viewModel = viewModel,
             onDetails = onDetails?.let { open -> { viewModel.closeSettings(); open() } },
+            onMemory = if (state.previewTitle == null) ({ viewModel.closeSettings(); bookOpen = true }) else null,
             onDismiss = viewModel::closeSettings,
         )
     }
 
+    MaterialTheme(colorScheme = if (palette.isDark) darkColorScheme(
+        primary = palette.accent, onPrimary = palette.onAccent, surface = palette.surface, onSurface = palette.text,
+        onSurfaceVariant = palette.secondary, error = palette.danger,
+    ) else lightColorScheme(
+        primary = palette.accent, onPrimary = palette.onAccent, surface = palette.surface, onSurface = palette.text,
+        onSurfaceVariant = palette.secondary, error = palette.danger,
+    )) {
+        val currentSelection = selection
+        if (search && chapter != null && currentSelection != null && layout != null) {
+            MemorySearch(memory, chapter, currentSelection.start, layout.sourceText.substring(currentSelection.start, currentSelection.end),
+                close = { search = false }, open = { anchor -> scope.launch {
+                    if (!openPassage(anchor, ReadingMemoryRepository.SearchBoundary(chapter, currentSelection.start))) {
+                        snackbar.showSnackbar("原文暂不可回看")
+                    }
+                } }, addClue = { openEditor("clue") })
+        }
+        editor?.let { record ->
+            MemoryEditor(record, { editor = null; pendingEditor = null }) { edited ->
+                memory.save(edited, editing = false)
+                selection = null
+            }
+        }
+        if (askToAdd) {
+            AlertDialog(onDismissRequest = { askToAdd = false; pendingEditor = null },
+                title = { Text("加入书架后保存拾遗") }, text = { Text("入架后会保留这次选中的原文。") },
+                dismissButton = { TextButton(onClick = { askToAdd = false; pendingEditor = null }) { Text("取消") } },
+                confirmButton = { TextButton(onClick = { askToAdd = false; addPreview?.invoke() }) { Text("加入书架") } })
+        }
+        if (bookOpen && chapter != null) {
+            MemoryBook(memory, chapter.bookId, state.chapters.size, { bookOpen = false }, { openPassage(it) },
+                relink = { record ->
+                    relink = record
+                    selection = null
+                    scope.launch { snackbar.showSnackbar("找到原文后长按选择要关联的文字") }
+                }, showing = relink == null)
+        }
+        if (reunionOpen) MemoryReunion(reunion, state.chapters, state.chapterIndex, memory, { reunionOpen = false }, { openPassage(it) })
+        passage?.let { opened ->
+            MemoryPassage(opened, memory, "回到" + state.chapterTitle, { passage = null }) { target, offset ->
+                viewModel.resumePassage(target, offset)
+                passage = null
+                search = false
+                bookOpen = false
+                reunionOpen = false
+                selection = null
+            }
+        }
+    }
 }
 
 @Composable
@@ -594,21 +821,49 @@ private fun PagedReader(
     palette: ReaderPalette,
     turner: PageTurnerState,
     onFlip: (Boolean) -> Unit,
+    selection: TextRange?,
+    canSelect: Boolean,
+    onSelect: (TextRange) -> Unit,
+    onTap: (Offset, Int) -> Unit,
+    onSelectionPage: (Int) -> Unit,
+    onPageDragging: (Boolean) -> Unit,
 ) {
     val currentFlip by rememberUpdatedState(onFlip)
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val mode = state.settings.flipMode
+    val page = paginated.pages.getOrNull(state.pageIndex)
+    DisposableEffect(Unit) { onDispose { onPageDragging(false) } }
+    var lastEdgeStep by remember(selection == null) { mutableStateOf(0L) }
+    val selectionModifier = if (page == null) Modifier else Modifier.selectBodyText(
+        paginated.chapter, paginated.verticalPaddingPx - page.top, selection, canSelect, onSelect, onTap,
+        onEdge = { point, height ->
+            val now = android.os.SystemClock.uptimeMillis()
+            val step = when {
+                point.y >= height - 12.dp.value * paginated.chapter.density -> 1
+                point.y <= 12.dp.value * paginated.chapter.density -> -1
+                else -> 0
+            }
+            if (step != 0 && now - lastEdgeStep >= 350L && state.pageIndex + step in paginated.pages.indices) {
+                lastEdgeStep = now
+                onSelectionPage(state.pageIndex + step)
+            }
+        },
+    )
 
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(mode) {
+            .testTag("Reader body")
+            .then(selectionModifier)
+            .pointerInput(mode, selection == null) {
+                if (selection != null) return@pointerInput
                 detectHorizontalDragGestures(
-                    onDragStart = { dragTotal = 0f },
+                    onDragStart = { dragTotal = 0f; onPageDragging(true) },
                     onDragEnd = {
+                        onPageDragging(false)
                         if (dragTotal <= -56f) currentFlip(true) else if (dragTotal >= 56f) currentFlip(false)
                     },
-                    onDragCancel = { dragTotal = 0f },
+                    onDragCancel = { dragTotal = 0f; onPageDragging(false) },
                 ) { _, dragAmount -> dragTotal += dragAmount }
             },
     ) {
@@ -617,7 +872,7 @@ private fun PagedReader(
         val height = size.height
         val out = turner.outgoing
         if (out == null) {
-            drawPage(paginated, state.pageIndex, 0f, palette, width, height)
+            drawPage(paginated, state.pageIndex, 0f, palette, width, height, selection)
             return@Canvas
         }
         val direction = turner.direction.toFloat()
@@ -652,6 +907,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     palette: ReaderPalette,
     width: Float,
     height: Float,
+    selection: TextRange? = null,
 ) {
     val page = paginated.pages.getOrNull(pageIndex) ?: return
     val left = paginated.horizontalPaddingPx + translateX
@@ -665,7 +921,10 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     val bottom = contentBottom.coerceAtMost(height)
     clipRect(left = left, top = top, right = right, bottom = bottom) {
         translate(left = left, top = top - page.top) {
-            drawIntoCanvas { canvas -> paginated.drawChapter(canvas.nativeCanvas) }
+            drawIntoCanvas { canvas ->
+                paginated.chapter.drawSelection(canvas.nativeCanvas, selection)
+                paginated.drawChapter(canvas.nativeCanvas)
+            }
         }
     }
 }
@@ -700,14 +959,20 @@ private fun ScrollReader(
     onPastStart: () -> Unit,
     onNearEnd: () -> Unit,
     onScrollTo: (Int) -> Unit,
+    selection: TextRange?,
+    canSelect: Boolean,
+    onSelect: (TextRange) -> Unit,
+    onTap: (Offset, Int) -> Unit,
+    onVisible: (Paginated, TextRange?) -> Unit,
 ) {
     val scrollState = key(state.chapterIndex) { rememberScrollState() }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var restoredFor by remember { mutableStateOf<Paginated?>(null) }
+    var restoredFor by remember(scrollState) { mutableStateOf<Paginated?>(null) }
+    var restoredScrollValue by remember(scrollState) { mutableStateOf<Int?>(null) }
     // 恢复到章末时不能立刻跳下一章（否则在章末退出再进来会直接跳章）：
     // 只有「从非末尾滚到末尾」才允许触发。
-    var wasAtBottom by remember { mutableStateOf(false) }
+    var wasAtBottom by remember(scrollState) { mutableStateOf(false) }
     val currentOnPastStart by rememberUpdatedState(onPastStart)
     val chapterStartScroll = remember(scrollState, paginated) {
         object : NestedScrollConnection {
@@ -742,13 +1007,19 @@ private fun ScrollReader(
                 }
             }
             scrollState.scrollTo(target)
+            restoredScrollValue = scrollState.value.takeUnless {
+                state.scrollSourceOffset > paginated.displayText.sourceOf(paginated.displayText.text.length)
+            }
             wasAtBottom = maxScroll > 0 && scrollState.value >= maxScroll - 4
             restoredFor = paginated
         }
     }
 
-    LaunchedEffect(scrollState.value, paginated, restoredFor) {
-        if (restoredFor !== paginated) return@LaunchedEffect
+    LaunchedEffect(scrollState.value, paginated, restoredFor, selection == null) {
+        if (restoredFor !== paginated || selection != null) return@LaunchedEffect
+        // 把字符定位到所在行时保留原字符偏移。用户滚动后才报告实际视口的行首。
+        if (restoredScrollValue == scrollState.value) return@LaunchedEffect
+        restoredScrollValue = null
         val offsetPx = (scrollState.value - paginated.verticalPaddingPx).coerceAtLeast(0f)
         val line = paginated.layout.getLineForVertical(offsetPx.toInt())
         val charIndex = paginated.layout.getLineStart(line)
@@ -756,7 +1027,7 @@ private fun ScrollReader(
     }
 
     LaunchedEffect(paginated, restoredFor, scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) {
-        if (restoredFor !== paginated) return@LaunchedEffect
+        if (restoredFor !== paginated || selection != null) return@LaunchedEffect
         val atBottom = scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue - 4
         if (!atBottom) {
             wasAtBottom = false
@@ -784,22 +1055,46 @@ private fun ScrollReader(
         onDispose { scrollFlip.value = null }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .nestedScroll(chapterStartScroll)
-            .verticalScroll(scrollState)
-            .padding(
-                horizontal = state.settings.horizontalPaddingDp.dp,
-                vertical = state.settings.verticalPaddingDp.dp,
-            ),
-    ) {
-        Canvas(
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val viewportPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
+        LaunchedEffect(paginated, viewportPx, restoredFor, scrollState.isScrollInProgress, scrollState.value) {
+            val top = scrollState.value - paginated.verticalPaddingPx
+            onVisible(paginated, if (restoredFor === paginated && !scrollState.isScrollInProgress && viewportPx > 0f) {
+                paginated.chapter.visibleText(top, top + viewportPx)
+            } else null)
+        }
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(with(density) { (paginated.layoutHeight + paginated.verticalPaddingPx * 2).toDp() }),
+                .fillMaxSize()
+                .nestedScroll(chapterStartScroll)
+                .verticalScroll(scrollState, enabled = selection == null)
+                .padding(
+                    horizontal = state.settings.horizontalPaddingDp.dp,
+                    vertical = state.settings.verticalPaddingDp.dp,
+                ),
         ) {
-            drawIntoCanvas { canvas -> paginated.drawChapter(canvas.nativeCanvas) }
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("Reader body")
+                    .height(with(density) { (paginated.layoutHeight + paginated.verticalPaddingPx * 2).toDp() })
+                    .selectBodyText(paginated.chapter, 0f, selection, canSelect, onSelect, onTap, left = 0f,
+                        onEdge = { point, _ ->
+                            val relativeY = point.y + paginated.verticalPaddingPx - scrollState.value
+                            val edge = 20.dp.value * paginated.chapter.density
+                            val delta = when {
+                                relativeY >= viewportPx - edge -> edge * .35f
+                                relativeY <= edge -> -edge * .35f
+                                else -> 0f
+                            }
+                            if (delta != 0f) scope.launch { scrollState.scrollBy(delta) }
+                        }),
+            ) {
+                drawIntoCanvas { canvas ->
+                    paginated.chapter.drawSelection(canvas.nativeCanvas, selection)
+                    paginated.drawChapter(canvas.nativeCanvas)
+                }
+            }
         }
     }
 }
@@ -857,6 +1152,7 @@ private fun ReaderControls(
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onHide: () -> Unit,
+    onReunion: (() -> Unit)?,
 ) {
     val scrim = Color.Black.copy(alpha = if (palette.isDark) 0.5f else 0.3f)
     Box(modifier = Modifier.fillMaxSize()) {
@@ -875,6 +1171,11 @@ private fun ReaderControls(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             ReaderTopBar(state, palette, onBack, Modifier.statusBarsPadding(), onAddPreview)
+            if (onReunion != null) {
+                TextButton(onClick = onReunion, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                    Text("本页留意", color = palette.text, modifier = Modifier.background(palette.surface).padding(8.dp))
+                }
+            }
             ReaderBottomBar(
                 state = state,
                 palette = palette,
@@ -1283,6 +1584,7 @@ private fun ReaderSettingsSheet(
     tab: Int,
     onTabChange: (Int) -> Unit,
     onDetails: (() -> Unit)?,
+    onMemory: (() -> Unit)?,
     viewModel: ReaderViewModel,
     onDismiss: () -> Unit,
 ) {
@@ -1326,6 +1628,7 @@ private fun ReaderSettingsSheet(
                     1 -> AppearanceTab(state, palette, viewModel)
                     else -> Column {
                         if (onDetails != null) TextButton(onClick = onDetails) { Text("书籍详情", color = palette.accent) }
+                        if (onMemory != null) TextButton(onClick = onMemory) { Text("拾遗册", color = palette.accent) }
                         FlipTab(state, palette, viewModel)
                     }
                 }

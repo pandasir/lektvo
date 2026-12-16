@@ -240,7 +240,8 @@ class BookRepository(
         chapterOrdinal: Int,
         charOffset: Int,
         chapterUrl: String? = null,
-    ) {
+    ) = db.withTransaction {
+        if (bookDao.findById(bookId) == null) return@withTransaction
         val before = chapterDao.charsBefore(bookId, chapterOrdinal)
         progressDao.upsert(
             ReadingProgress(

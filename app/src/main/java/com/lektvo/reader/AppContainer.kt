@@ -109,6 +109,10 @@ class AppContainer(val appContext: Context) {
 
     private val localSource: LocalTxtSource by lazy { LocalTxtSource(files, books) }
 
+    val readingMemory by lazy {
+        com.lektvo.reader.data.ReadingMemoryRepository(database, books, localSource, chapterCache)
+    }
+
     /** 阅读器唯一入口：本地书走文件，网络书走缓存优先（design.md D4）。 */
     val contentSource: BookContentSource by lazy {
         BookContentSource(

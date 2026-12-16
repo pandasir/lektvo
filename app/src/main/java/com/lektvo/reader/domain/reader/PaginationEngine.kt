@@ -14,6 +14,7 @@ import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.TextPaint
 import android.text.style.LineHeightSpan
+import com.lektvo.reader.domain.memory.chapterFingerprint
 
 /**
  * 分页测量（见 design.md D5）。
@@ -84,6 +85,7 @@ class PaginationEngine {
         maxChars: Int? = null,
         /** 目录里的章节标题；正文首行与它一致时按标题排版 */
         title: String? = null,
+        fingerprint: String = chapterFingerprint(chapterText),
     ): ChapterLayout {
         val hasTitle = startsWithTitle(chapterText, title)
         val body = DisplayText.from(chapterText, settings.indentChars, indentFirstParagraph = !hasTitle)
@@ -183,6 +185,8 @@ class PaginationEngine {
                 layout.getLineBottom(layout.getLineForOffset(titleEnd - 1)) - decoration * .65f
             } else null,
             density = density,
+            sourceText = chapterText,
+            fingerprint = fingerprint,
         )
     }
 
@@ -226,9 +230,7 @@ class PaginationEngine {
     private fun truncateAtParagraph(display: DisplayText, maxChars: Int): DisplayText {
         val cut = display.text.lastIndexOf('\n', maxChars.coerceAtMost(display.text.length - 1))
         val end = if (cut < maxChars / 2) maxChars.coerceAtMost(display.text.length) else cut
-        return DisplayText(
-            text = display.text.substring(0, end),
-            sourceIndex = display.sourceIndex.copyOf(end),
-        )
+        val safeEnd = if (end < display.text.length && display.text[end].isLowSurrogate()) end - 1 else end
+        return display.prefix(safeEnd)
     }
 }

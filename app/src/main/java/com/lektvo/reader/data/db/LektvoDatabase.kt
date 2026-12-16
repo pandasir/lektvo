@@ -11,14 +11,18 @@ import androidx.room.RoomDatabase
         ProgressEntity::class,
         SourceEntity::class,
         ArticleEntity::class,
+        ReadRangeEntity::class,
+        ReadingMemoryEntity::class,
+        MemoryOccurrenceEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
     // v1 -> v2 / v2 -> v3 均为加列与加表，自动迁移即可覆盖
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5),
     ],
 )
 abstract class LektvoDatabase : RoomDatabase() {
@@ -27,6 +31,7 @@ abstract class LektvoDatabase : RoomDatabase() {
     abstract fun progressDao(): ProgressDao
     abstract fun sourceDao(): SourceDao
     abstract fun articleDao(): ArticleDao
+    abstract fun readingMemoryDao(): ReadingMemoryDao
 
     companion object {
         const val NAME = "lektvo.db"

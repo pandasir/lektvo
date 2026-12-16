@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class ReaderUiState(
     val book: Book? = null,
@@ -86,6 +88,30 @@ class ReaderViewModel private constructor(
     constructor(container: AppContainer, bookId: String) : this(container, bookId, null)
     constructor(container: AppContainer, previewBook: SourceBook) : this(container, null, previewBook)
 
+    internal val readingMemory get() = container.readingMemory
+
+    internal suspend fun restoreMemoryPosition() = progressWrites.withLock {
+        val id = bookId ?: return@withLock
+        val progress = container.books.progress(id) ?: return@withLock
+        saveJob?.cancel()
+        pendingSourceOffset = progress.charOffset
+        _state.update { it.copy(chapterIndex = progress.chapterOrdinal, paginated = null, loading = true) }
+        loadChapter(progress.chapterOrdinal, progress.charOffset, useCache = false)
+    }
+
+    internal suspend fun resumePassage(passage: com.lektvo.reader.data.ReadingMemoryRepository.Passage, offset: Int) {
+        val id = requireNotNull(bookId)
+        val current = _state.value
+        check(current.chapters.getOrNull(passage.chapter.ordinal) == passage.chapter)
+        saveJob?.cancel()
+        progressWrites.withLock {
+            val (chapter, text) = readingMemory.commitPosition(id, passage, offset)
+            pendingSourceOffset = offset
+            _state.update { it.copy(paginated = null, loading = true, chapterIndex = chapter.ordinal) }
+            loadChapter(chapter.ordinal, offset, useCache = false, verifiedText = text)
+        }
+    }
+
     private val _state = MutableStateFlow(ReaderUiState(previewTitle = previewBook?.name))
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
@@ -107,8 +133,11 @@ class ReaderViewModel private constructor(
     private var density = 3f
     private var scaledDensity = 3f
     private var saveJob: Job? = null
+    private val progressWrites = Mutex()
     private var completionJob: Job? = null
     private var loadToken = 0
+    private data class PendingLoad(val index: Int, val offset: Int, val verifiedText: String?)
+    private var pendingLoad: PendingLoad? = null
 
     /**
      * 还没排出第一页时（视口未就绪 / 章节未加载）要恢复的章内偏移。
@@ -154,7 +183,15 @@ class ReaderViewModel private constructor(
             }
             viewModelScope.launch {
                 container.books.observeBook(bookId).collect { updated ->
-                    if (updated != null) _state.update { it.copy(book = updated) }
+                    if (updated != null) {
+                        _state.update { it.copy(book = updated) }
+                    } else {
+                        loadJob?.cancel()
+                        prefetchJob?.cancel()
+                        saveJob?.cancel()
+                        pendingLoad = null
+                        _state.update { ReaderUiState(settings = it.settings, loading = false, chapterError = "书籍已删除") }
+                    }
                 }
             }
             container.books.touch(bookId)
@@ -174,11 +211,7 @@ class ReaderViewModel private constructor(
                     current.settings.flipMode != settings.flipMode
                 _state.update { it.copy(settings = settings) }
                 if (changedLayout && viewportWidth > 0 && current.chapters.isNotEmpty()) {
-                    loadChapter(
-                        index = _state.value.chapterIndex,
-                        targetSourceOffset = target,
-                        useCache = false,
-                    )
+                    reloadLayout(target)
                 }
             }
         }
@@ -213,6 +246,18 @@ class ReaderViewModel private constructor(
         viewModelScope.launch {
             try {
                 val id = container.search.addToShelf(loaded, current.chapterIndex, current.currentSourceOffset())
+                val chapter = current.chapters.getOrNull(current.chapterIndex)
+                val layout = current.paginated.chapter
+                val url = chapter?.remoteUrl
+                if (url != null && layout.sourceText.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        val saved = container.books.chapter(id, chapter.ordinal)
+                        if (saved?.remoteUrl == url && !container.chapterCache.exists(id, url) &&
+                            container.chapterCache.write(id, url, layout.sourceText)) {
+                            container.books.recordChapterCached(id, chapter.ordinal, layout.sourceText.length)
+                        }
+                    }
+                }
                 _state.update { it.copy(addingPreview = false, addedBookId = id) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -234,7 +279,12 @@ class ReaderViewModel private constructor(
         this.scaledDensity = scaledDensity
         val current = _state.value
         if (current.chapters.isEmpty()) return
-        loadChapter(current.chapterIndex, restoreTarget(), useCache = false)
+        reloadLayout(restoreTarget())
+    }
+
+    private fun reloadLayout(fallbackOffset: Int) {
+        val request = pendingLoad ?: PendingLoad(_state.value.chapterIndex, fallbackOffset, null)
+        loadChapter(request.index, request.offset, useCache = false, verifiedText = request.verifiedText)
     }
 
     /**
@@ -246,9 +296,10 @@ class ReaderViewModel private constructor(
         return if (current.paginated != null) current.currentSourceOffset() else (pendingSourceOffset ?: 0)
     }
 
-    private fun loadChapter(index: Int, targetSourceOffset: Int, useCache: Boolean = true) {
+    private fun loadChapter(index: Int, targetSourceOffset: Int, useCache: Boolean = true, verifiedText: String? = null) {
         val chapters = _state.value.chapters
         val chapter = chapters.getOrNull(index) ?: return
+        pendingLoad = PendingLoad(index, targetSourceOffset, verifiedText)
         if (viewportWidth <= 0) return
         val settings = _state.value.settings
         val key = cacheKey(chapter.ordinal, settings)
@@ -272,11 +323,12 @@ class ReaderViewModel private constructor(
 
         loadJob = viewModelScope.launch {
             val text = try {
-                withContext(Dispatchers.IO) { loadText(chapter) }
+                verifiedText ?: withContext(Dispatchers.IO) { loadText(chapter) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
                 if (token == loadToken) {
+                    pendingLoad = null
                     _state.update {
                         it.copy(
                             // 失败时也要把「当前是第几章」切过去，否则标题还停在上一次成功的章，
@@ -344,6 +396,7 @@ class ReaderViewModel private constructor(
 
     private fun publish(index: Int, chapter: Chapter, paginated: Paginated, targetSourceOffset: Int) {
         pendingSourceOffset = null
+        pendingLoad = null
         val goToLastPage = targetSourceOffset == LAST_PAGE_OFFSET
         val resolvedPageIndex = if (goToLastPage) {
             (paginated.pageCount - 1).coerceAtLeast(0)
@@ -564,10 +617,10 @@ class ReaderViewModel private constructor(
         }
     }
 
-    suspend fun persistProgress() {
-        val bookId = bookId ?: return
+    suspend fun persistProgress() = progressWrites.withLock {
+        val bookId = bookId ?: return@withLock
         val current = _state.value
-        if (current.paginated == null) return
+        if (current.paginated == null) return@withLock
         container.books.saveProgress(
             bookId = bookId,
             chapterOrdinal = current.chapterIndex,

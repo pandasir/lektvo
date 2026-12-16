@@ -11,7 +11,13 @@ package com.lektvo.reader.domain.reader
 class DisplayText(
     val text: String,
     val sourceIndex: IntArray,
+    private val generated: BooleanArray = BooleanArray(sourceIndex.size),
 ) {
+    fun originalAt(index: Int): Int? =
+        sourceIndex.getOrNull(index)?.takeUnless { generated[index] }
+
+    fun prefix(end: Int) = DisplayText(text.substring(0, end), sourceIndex.copyOf(end), generated.copyOf(end))
+
     fun sourceOf(displayIndex: Int): Int =
         when {
             sourceIndex.isEmpty() -> 0
@@ -22,10 +28,22 @@ class DisplayText(
 
     fun displayOf(sourceOffset: Int): Int {
         if (sourceIndex.isEmpty()) return 0
-        for (i in sourceIndex.indices) {
-            if (sourceIndex[i] >= sourceOffset) return i
+        var low = 0
+        var high = sourceIndex.size
+        while (low < high) {
+            val middle = low + (high - low) / 2
+            if (sourceIndex[middle] < sourceOffset) low = middle + 1 else high = middle
         }
-        return text.length - 1
+        return low.coerceAtMost(sourceIndex.lastIndex)
+    }
+
+    fun originalDisplayOf(sourceOffset: Int): Int? {
+        var index = displayOf(sourceOffset)
+        while (index < text.length && sourceIndex[index] == sourceOffset) {
+            if (!generated[index]) return index
+            index++
+        }
+        return null
     }
 
     /** 目录补出的标题只占显示空间，原文与进度仍从零开始。 */
@@ -33,7 +51,9 @@ class DisplayText(
         val prefix = title.trim() + "\n"
         val combined = IntArray(prefix.length + sourceIndex.size)
         sourceIndex.copyInto(combined, prefix.length)
-        return DisplayText(prefix + text, combined)
+        val decoration = BooleanArray(combined.size) { it < prefix.length }
+        generated.copyInto(decoration, prefix.length)
+        return DisplayText(prefix + text, combined, decoration)
     }
 
     companion object {
@@ -50,11 +70,14 @@ class DisplayText(
             val initialCapacity = length + length / 8 + 16
             val builder = StringBuilder(initialCapacity)
             var mapping = IntArray(initialCapacity)
+            var generated = BooleanArray(initialCapacity)
             var mapSize = 0
-            fun appendMapping(sourceOffset: Int) {
+            fun appendMapping(sourceOffset: Int, decoration: Boolean = false) {
                 if (mapSize == mapping.size) {
                     mapping = mapping.copyOf(mapping.size * 2)
+                    generated = generated.copyOf(mapping.size)
                 }
+                generated[mapSize] = decoration
                 mapping[mapSize++] = sourceOffset
             }
 
@@ -73,12 +96,12 @@ class DisplayText(
                 if (start < end) {
                     if (wroteAny) {
                         builder.append('\n')
-                        appendMapping(start)
+                        appendMapping(start, decoration = true)
                     }
                     if (wroteAny || indentFirstParagraph) {
                         repeat(effectiveIndent) {
                             builder.append(INDENT_CHAR)
-                            appendMapping(start)
+                            appendMapping(start, decoration = true)
                         }
                     }
                     for (i in start until end) {
@@ -103,6 +126,7 @@ class DisplayText(
             return DisplayText(
                 text = builder.toString(),
                 sourceIndex = mapping.copyOf(mapSize),
+                generated = generated.copyOf(mapSize),
             )
         }
     }

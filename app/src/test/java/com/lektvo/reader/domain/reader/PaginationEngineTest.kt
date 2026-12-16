@@ -1,6 +1,8 @@
 package com.lektvo.reader.domain.reader
 
 import android.graphics.Typeface
+import com.lektvo.reader.domain.memory.TextRange
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +20,27 @@ class PaginationEngineTest {
     private val engine = PaginationEngine()
 
     private val paragraph = "　　山道上的雨下了一整夜，青石板上积着薄薄一层水光。少年把斗笠压得更低，脚步却没有停。"
+
+    @Test
+    fun selectableBodyOffsetSurvivesHeadingIndentPrefixAndFontChange() {
+        val text = "　　𠮷字与玉佩。\n\n　　" + paragraph.repeat(100)
+        val range = TextRange(2, 4)
+        val prefix = engine.layout(text, ReaderSettings(), 1080, 1920, 3f, 3f, Typeface.SERIF,
+            maxChars = 100, title = "生成的章节标题")
+        val full = engine.layout(text, ReaderSettings(indentChars = 4), 1080, 1920, 3f, 3f, Typeface.SANS_SERIF,
+            title = "生成的章节标题")
+        for (chapter in listOf(prefix, full)) {
+            assertNull(chapter.displayText.originalAt(0))
+            val display = chapter.displayRange(range)!!
+            assertEquals("𠮷", chapter.displayText.text.substring(display.first, display.last))
+            assertEquals(range, chapter.graphemeAt(3))
+            val line = chapter.layout.getLineForOffset(display.first)
+            val top = chapter.lines[line].top
+            val bottom = chapter.lines[line].bottom
+            assertNull(chapter.visibleText(top, (top + bottom) / 2))
+            assertEquals(2, chapter.visibleText(top, bottom)?.start)
+        }
+    }
 
     private fun paginate(text: String, settings: ReaderSettings = ReaderSettings()): Paginated =
         engine.paginate(

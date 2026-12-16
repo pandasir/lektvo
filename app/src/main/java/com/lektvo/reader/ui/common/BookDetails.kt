@@ -24,6 +24,9 @@ import com.lektvo.reader.ui.bookshelf.JacketImage
 import com.lektvo.reader.ui.bookshelf.ShelfCard
 import com.lektvo.reader.ui.bookshelf.ShelfProjection.toCard
 import com.lektvo.reader.ui.common.theme.Sage40
+import com.lektvo.reader.data.ReadingMemoryRepository
+import com.lektvo.reader.ui.reader.MemoryBook
+import com.lektvo.reader.ui.reader.MemoryPassage
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -34,12 +37,13 @@ fun formatCharCount(chars: Int): String = when {
 }
 
 private enum class Action(val label: String) {
-    TOC("目录"), EDIT("编辑信息"), COVER("更换封面"), RESTART("从头阅读"), DELETE("删除书籍")
+    TOC("目录"), MEMORY("拾遗册"), EDIT("编辑信息"), COVER("更换封面"), RESTART("从头阅读"), DELETE("删除书籍")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit) {
+fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit,
+                onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit) {
     val app = LocalAppContainer.current
     val details by remember(id) {
         combine(app.books.observeShelf(), app.sources.observeEnabled(SourceKind.BOOK)) { items, sources ->
@@ -51,6 +55,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var action by rememberSaveable { mutableStateOf<Action?>(null) }
+    var passage by remember(id) { mutableStateOf<ReadingMemoryRepository.Passage?>(null) }
     var tint by remember { mutableStateOf(Sage40) }
     val colors = MaterialTheme.colorScheme
     val snackbar = remember { SnackbarHostState() }
@@ -97,6 +102,9 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                     Text(it, Modifier.fillMaxWidth(), lineHeight = 27.sp)
                     HorizontalDivider()
                 }
+                TextButton(onClick = { action = Action.MEMORY }, modifier = Modifier.fillMaxWidth()) {
+                    Text("拾遗册")
+                }
                 Row(Modifier.fillMaxWidth().clickable { action = Action.TOC }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.List, null, tint = colors.primary)
                     Text("目录", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
@@ -110,6 +118,9 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     }
     val dismiss = { action = null }
     when (action) {
+        Action.MEMORY -> MemoryBook(app.readingMemory, id, chapters.size, dismiss,
+            open = { anchor -> app.readingMemory.passage(id, anchor)?.let { passage = it; true } ?: false },
+            relink = { onRelinkMemory(it.id) })
         Action.TOC -> ModalBottomSheet(onDismissRequest = dismiss) {
             DetailContents(card, chapters) { dismiss(); onRead(it) }
         }
@@ -135,7 +146,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
         }
         Action.RESTART -> LaunchedEffect(Unit) { dismiss(); onRead(0) }
         Action.DELETE -> AlertDialog(onDismissRequest = dismiss, title = { Text("删除《${card.title}》？") },
-            text = { Text("将同时删除本地副本、缓存与阅读进度。") }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+            text = { Text("将同时删除本地副本、缓存、阅读进度、已读历史与拾遗记录。") }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
@@ -147,6 +158,14 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                 }) { Text("删除", color = colors.error) }
             })
         null -> Unit
+    }
+    passage?.let { opened ->
+        MemoryPassage(opened, app.readingMemory, "回到拾遗册", { passage = null }) { target, offset ->
+            app.readingMemory.commitPosition(id, target, offset)
+            passage = null
+            dismiss()
+            onResumeMemory()
+        }
     }
 }
 

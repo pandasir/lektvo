@@ -310,6 +310,18 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 onBack = { navController.popBackStack() },
                 onCache = { navController.navigate(Routes.bookCache(id)) },
                 onDelete = { navController.popBackStack(Routes.SHELF, false) },
+                onResumeMemory = {
+                    val priorReader = navController.previousBackStackEntry?.takeIf {
+                        it.destination.route == Routes.READER && it.arguments?.getString("bookId") == id
+                    }
+                    priorReader?.savedStateHandle?.set("restoreMemoryPosition", true)
+                    navController.popBackStack()
+                    if (priorReader == null) navController.navigate(Routes.reader(id))
+                },
+                onRelinkMemory = { recordId ->
+                    navController.navigate(Routes.reader(id))
+                    navController.currentBackStackEntry?.savedStateHandle?.set("relinkMemory", recordId)
+                },
                 onRead = { chapter ->
                     val previous = navController.previousBackStackEntry
                     navController.popBackStack()
@@ -324,10 +336,15 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         ) { entry ->
             val bookId = entry.arguments?.getString("bookId").orEmpty()
             val jump by entry.savedStateHandle.getStateFlow<Int?>("jump", null).collectAsStateWithLifecycle()
+            val relink by entry.savedStateHandle.getStateFlow<String?>("relinkMemory", null).collectAsStateWithLifecycle()
+            val restoreMemoryPosition by entry.savedStateHandle.getStateFlow("restoreMemoryPosition", false).collectAsStateWithLifecycle()
             ReaderScreen(
                 onDetails = { navController.navigate("details/$bookId") },
                 selectedChapter = jump,
                 onConsumed = { entry.savedStateHandle.set<Int?>("jump", null) },
+                relinkRecordId = relink,
+                restoreMemoryPosition = restoreMemoryPosition,
+                onMemoryPositionRestored = { entry.savedStateHandle["restoreMemoryPosition"] = false },
                 viewModel = containerViewModel { ReaderViewModel(it, bookId) },
                 onBack = { navController.popBackStack() },
             )

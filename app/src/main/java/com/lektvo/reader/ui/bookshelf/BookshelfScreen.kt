@@ -110,7 +110,7 @@ fun BookshelfScreen(
     if (state.confirmDeleteSelected) {
         DeleteConfirmDialog(
             title = "删除选中的 ${state.selected.size} 本书？",
-            message = "将同时删除它们的本地副本与阅读进度，源文件不受影响。",
+            message = "将同时删除所选版本的本地副本、缓存、阅读进度、已读历史与拾遗记录。",
             onConfirm = viewModel::confirmDeleteSelected,
             onDismiss = viewModel::cancelDeleteSelected,
         )

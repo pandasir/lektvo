@@ -150,6 +150,46 @@ class DatabaseMigrationTest {
         assertEquals(updated, room.bookDao().findById("b1")!!.toDomain())
     }
 
+    @Test
+    fun upgradeV4KeepsLocalAndRemotePositionsAndStartsWithEmptyMemory() = runTest {
+        val file = context.getDatabasePath(dbName)
+        file.parentFile?.mkdirs()
+        val schema = File("schemas/com.lektvo.reader.data.db.LektvoDatabase/4.json")
+        val tables = org.json.JSONObject(schema.readText()).getJSONObject("database").getJSONArray("entities")
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            for (index in 0 until tables.length()) {
+                val table = tables.getJSONObject(index)
+                val name = table.getString("tableName")
+                fun create(sql: String) = db.execSQL(sql.replace("\${TABLE_NAME}", name))
+                create(table.getString("createSql"))
+                val indices = table.optJSONArray("indices") ?: continue
+                for (i in 0 until indices.length()) create(indices.getJSONObject(i).getString("createSql"))
+            }
+            db.execSQL("INSERT INTO book VALUES ('local','旧书',NULL,'old.txt','UTF8',100,1,1,2,NULL,NULL,0,NULL,NULL,NULL,NULL)")
+            db.execSQL("INSERT INTO book VALUES ('remote','旧书',NULL,'','UTF8',100,1,1,2,'s','b',1,NULL,NULL,NULL,NULL)")
+            db.execSQL("INSERT INTO chapter VALUES ('local',0,'第一章',0,100,100,NULL)")
+            db.execSQL("INSERT INTO chapter VALUES ('remote',0,'第一章',-1,-1,100,'url')")
+            db.execSQL("INSERT INTO reading_progress VALUES ('local',0,21,21,2,NULL)")
+            db.execSQL("INSERT INTO reading_progress VALUES ('remote',0,40,40,2,'url')")
+            db.version = 4
+        }
+        val cache = com.lektvo.reader.data.source.ChapterCache(com.lektvo.reader.data.BookFiles(context))
+        assertTrue(cache.write("remote", "url", "已缓存正文"))
+        try {
+            val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+            opened = room
+            assertEquals(21, room.progressDao().find("local")?.charOffset)
+            assertEquals(40, room.progressDao().find("remote")?.charOffset)
+            assertEquals("url", room.progressDao().find("remote")?.chapterUrl)
+            assertEquals("已缓存正文", cache.read("remote", "url"))
+            assertTrue(room.readingMemoryDao().ranges("local", 1).isEmpty())
+            assertTrue(room.readingMemoryDao().ranges("remote", 1).isEmpty())
+            assertTrue(room.readingMemoryDao().records("remote", 1).isEmpty())
+        } finally {
+            cache.clear("remote")
+        }
+    }
+
     /** 按 v1 的实际结构造一个旧库，模拟已安装用户升级。 */
     private fun seedV1() {
         val file: File = context.getDatabasePath(dbName)

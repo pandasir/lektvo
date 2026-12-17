@@ -1074,22 +1074,35 @@ private fun ScrollReader(
     // 只有「从非末尾滚到末尾」才允许触发。
     var wasAtBottom by remember(scrollState) { mutableStateOf(false) }
     val currentOnPastStart by rememberUpdatedState(onPastStart)
+    val currentOnNearEnd by rememberUpdatedState(onNearEnd)
     val chapterStartScroll = remember(scrollState, paginated) {
         object : NestedScrollConnection {
             private var draggedPastStart = false
+            private var draggedPastEnd = false
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && restoredFor === paginated) {
                     draggedPastStart = available.y > 0f && !scrollState.canScrollBackward
+                    draggedPastEnd = available.y < 0f && !scrollState.canScrollForward
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (!draggedPastStart) return Velocity.Zero
-                draggedPastStart = false
-                currentOnPastStart()
-                return Velocity(0f, available.y)
+                if (draggedPastStart) {
+                    draggedPastStart = false
+                    draggedPastEnd = false
+                    currentOnPastStart()
+                    return Velocity(0f, available.y)
+                }
+                if (draggedPastEnd) {
+                    draggedPastStart = false
+                    draggedPastEnd = false
+                    if (paginated.complete) wasAtBottom = true
+                    currentOnNearEnd()
+                    return Velocity(0f, available.y)
+                }
+                return Velocity.Zero
             }
         }
     }

@@ -231,6 +231,89 @@ class DatabaseMigrationTest {
         assertTrue(room.serialNurtureDao().updateHistorySince("b1", 0L).isEmpty())
     }
 
+    @Test
+    fun v1ToV8SupportsMilestonesKeepsakesAndBookRoundDefaults() = runTest {
+        seedV1()
+        val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+        opened = room
+
+        val book = room.bookDao().findById("b1")
+        assertNotNull(book)
+        assertEquals(1, book!!.currentRound)
+        assertNull(book.manualSeal)
+        assertEquals(false, book.hideCoverSeal)
+
+        room.readingKeepsakeDao().insertMilestone(
+            ReadingMilestoneEntity(
+                id = "m1",
+                bookId = "b1",
+                round = 1,
+                type = "FINISHED",
+                occurredAt = 5000L,
+                detail = "首次读毕",
+                recordId = "b1:1",
+            ),
+        )
+        room.readingKeepsakeDao().insertKeepsake(
+            ReadingKeepsakeEntity(
+                bookId = "b1",
+                round = 1,
+                bookTitle = "旧书",
+                bookAuthor = null,
+                startedAt = 1000L,
+                finishedAt = 5000L,
+                companionDays = 1,
+                readingDurationMs = 60_000L,
+                chaptersRead = 2,
+                annotationCount = 1,
+                clueCount = 1,
+                seal = "FINISHED",
+                reflection = "余味悠长",
+                createdAt = 5000L,
+                updatedAt = 5000L,
+            ),
+        )
+        assertEquals(1, room.readingKeepsakeDao().listMilestones().size)
+        assertEquals("余味悠长", room.readingKeepsakeDao().findKeepsake("b1", 1)?.reflection)
+
+        room.bookDao().delete("b1")
+        assertTrue(room.readingKeepsakeDao().listMilestones().isEmpty())
+        assertNull(room.readingKeepsakeDao().findKeepsake("b1", 1))
+    }
+
+    @Test
+    fun upgradeV7ToV8PreservesExistingDataAndDefaultsRound() = runTest {
+        val file = context.getDatabasePath(dbName)
+        file.parentFile?.mkdirs()
+        file.delete()
+        val schema = File("schemas/com.lektvo.reader.data.db.LektvoDatabase/7.json")
+        val tables = org.json.JSONObject(schema.readText()).getJSONObject("database").getJSONArray("entities")
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            for (index in 0 until tables.length()) {
+                val table = tables.getJSONObject(index)
+                val name = table.getString("tableName")
+                fun create(sql: String) = db.execSQL(sql.replace("\${TABLE_NAME}", name))
+                create(table.getString("createSql"))
+                val indices = table.optJSONArray("indices") ?: continue
+                for (i in 0 until indices.length()) create(indices.getJSONObject(i).getString("createSql"))
+            }
+            db.execSQL("INSERT INTO book VALUES ('b7','连载','作者','','UTF8',1000,2,100,200,'s','u',2,NULL,NULL,NULL,NULL)")
+            db.execSQL("INSERT INTO chapter VALUES ('b7',0,'第一章',-1,-1,500,'u1')")
+            db.execSQL("INSERT INTO chapter VALUES ('b7',1,'第二章',-1,-1,500,'u2')")
+            db.execSQL("INSERT INTO reading_progress VALUES ('b7',1,200,700,300,'u2')")
+            db.version = 7
+        }
+
+        val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+        opened = room
+        val book = room.bookDao().findById("b7")!!.toDomain()
+        assertEquals(1, book.currentRound)
+        assertNull(book.manualSeal)
+        assertEquals(false, book.hideCoverSeal)
+        assertEquals(200, room.progressDao().find("b7")?.charOffset)
+        assertTrue(room.readingKeepsakeDao().listAllKeepsakes().isEmpty())
+    }
+
     /** 按 v1 的实际结构造一个旧库，模拟已安装用户升级。 */
     private fun seedV1() {
         val file: File = context.getDatabasePath(dbName)

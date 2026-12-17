@@ -6,8 +6,10 @@ import com.lektvo.reader.data.source.ChapterCache
 import com.lektvo.reader.domain.memory.*
 import com.lektvo.reader.domain.model.Chapter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.buffer
@@ -21,14 +23,23 @@ class ReadingMemoryRepository(
     private val local: LocalTxtSource,
     private val cache: ChapterCache,
     private val onRangesChanged: (suspend (String) -> Unit)? = null,
+    private val onReunion: (suspend (bookId: String, round: Int, record: ReadingMemoryEntity, chapterTitle: String, occurredAt: Long) -> Unit)? = null,
+    private val onSessionRecorded: (suspend (bookId: String, round: Int, chapterTitle: String, occurredAt: Long, previousEndedAt: Long?) -> Unit)? = null,
 ) {
     private val dao = db.readingMemoryDao()
     private val sessions = db.readingSessionDao()
-    private val round = FIRST_READING_ROUND
 
-    fun observeLastReading() = sessions.observeLastReading(round)
+    private suspend fun activeRound(bookId: String): Int =
+        db.bookDao().findById(bookId)?.currentRound?.coerceAtLeast(FIRST_READING_ROUND) ?: FIRST_READING_ROUND
 
-    fun observe(bookId: String) = dao.observe(bookId, round)
+    fun observeLastReading() = sessions.observeLastReadingActiveRound()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observe(bookId: String) = db.bookDao().observeBook(bookId).flatMapLatest { book ->
+        dao.observe(bookId, book?.currentRound?.coerceAtLeast(FIRST_READING_ROUND) ?: FIRST_READING_ROUND)
+    }
+
+    fun observeRound(bookId: String, round: Int) = dao.observe(bookId, round)
     fun observeAll() = dao.observeAll()
     suspend fun find(bookId: String, recordId: String) = dao.record(recordId)?.takeIf { it.bookId == bookId }
     suspend fun delete(record: ReadingMemoryEntity) = dao.deleteRecord(record.id)
@@ -40,7 +51,7 @@ class ReadingMemoryRepository(
             val anchor = record.anchor
             val chapter = db.chapterDao().find(record.bookId, anchor.chapterOrdinal)?.toDomain()
             check(chapter != null && chapter.memoryKey() == anchor.chapterKey)
-            merge(chapter, anchor.fingerprint, TextRange(anchor.start, anchor.endExclusive), manual = false)
+            merge(chapter, anchor.fingerprint, TextRange(anchor.start, anchor.endExclusive), manual = false, readingRound = record.round)
             dao.insertRecord(record)
         }
     }
@@ -55,7 +66,7 @@ class ReadingMemoryRepository(
         val current = checkNotNull(dao.record(record.id))
         val chapter = db.chapterDao().find(record.bookId, anchor.chapterOrdinal)?.toDomain()
         check(chapter != null && chapter.memoryKey() == anchor.chapterKey)
-        merge(chapter, anchor.fingerprint, TextRange(anchor.start, anchor.endExclusive), manual = false)
+        merge(chapter, anchor.fingerprint, TextRange(anchor.start, anchor.endExclusive), manual = false, readingRound = current.round)
         check(dao.updateRecord(current.copy(anchor = anchor, updatedAt = System.currentTimeMillis())) == 1)
     }
 
@@ -69,11 +80,12 @@ class ReadingMemoryRepository(
         val memories: List<ReadingMemoryEntity>,
     )
 
-    suspend fun recap(bookId: String, now: Long = System.currentTimeMillis()): ReadingRecap? = withContext(Dispatchers.IO) {
-        val latest = sessions.sessions(bookId, round).firstOrNull() ?: return@withContext null
+    suspend fun recap(bookId: String, now: Long = System.currentTimeMillis(), round: Int? = null): ReadingRecap? = withContext(Dispatchers.IO) {
+        val readingRound = round ?: activeRound(bookId)
+        val latest = sessions.sessions(bookId, readingRound).firstOrNull() ?: return@withContext null
         val chapters = books.chapters(bookId)
-        val recentIds = sessions.sessions(bookId, round).take(3).map { it.id }.toSet()
-        val rows = sessions.chapters(bookId, round).filter { it.sessionId in recentIds }
+        val recentIds = sessions.sessions(bookId, readingRound).take(3).map { it.id }.toSet()
+        val rows = sessions.chapters(bookId, readingRound).filter { it.sessionId in recentIds }
         val segments = rows.mapNotNull { row ->
             val chapter = chapters.firstOrNull { it.memoryKey() == row.chapterKey } ?: return@mapNotNull null
             val text = loadLocal(chapter) ?: return@mapNotNull null
@@ -82,7 +94,7 @@ class ReadingMemoryRepository(
             val range = TextRange(row.start, row.endExclusive)
             RecapSegment(chapter, text.substring(range.start, range.end), range)
         }.distinctBy { it.chapter.memoryKey() }
-        val records = dao.records(bookId, round).filter { record ->
+        val records = dao.records(bookId, readingRound).filter { record ->
             segments.any { it.chapter.memoryKey() == record.anchor.chapterKey && it.range.contains(TextRange(record.anchor.start, record.anchor.endExclusive)) }
         }
         ReadingRecap(bookId, daysSinceReading(latest.endedAt, now), latest.endedAt, latest, segments, records)
@@ -101,38 +113,56 @@ class ReadingMemoryRepository(
     suspend fun recordVisible(chapter: Chapter, fingerprint: String, range: TextRange) {
         db.withTransaction {
             val actual = db.chapterDao().find(chapter.bookId, chapter.ordinal)?.toDomain()
-            if (actual?.memoryKey() == chapter.memoryKey()) merge(chapter, fingerprint, range, manual = false)
+            val readingRound = activeRound(chapter.bookId)
+            if (actual?.memoryKey() == chapter.memoryKey()) merge(chapter, fingerprint, range, manual = false, readingRound = readingRound)
         }
         onRangesChanged?.invoke(chapter.bookId)
     }
 
-    suspend fun recordReading(checkpoint: ReadingCheckpoint) = db.withTransaction {
-        val (chapter, fingerprint, range) = checkpoint.viewport
-        val key = chapter.memoryKey()
-        val actual = db.chapterDao().find(chapter.bookId, chapter.ordinal)?.toDomain()
-        if (actual?.memoryKey() != key) return@withTransaction
-        val previous = sessions.find(checkpoint.sessionId)
-        check(previous == null || (previous.bookId == chapter.bookId && previous.round == checkpoint.round))
-        val newStep = previous == null || checkpoint.step > previous.lastStep
-        if (previous != null && (checkpoint.step < previous.lastStep ||
-                (!newStep && checkpoint.durationMs <= previous.lastStepDurationMs))) return@withTransaction
-        val newChars = if (newStep) {
-            val alreadyRead = dao.overlapping(chapter.bookId, checkpoint.round, key, fingerprint, range.start, range.end)
-                .map { TextRange(maxOf(it.start, range.start), minOf(it.endExclusive, range.end)) }
-                .coalesce().sumOf { it.end - it.start }
-            merge(chapter, fingerprint, range, manual = false, readingRound = checkpoint.round)
-            range.end - range.start - alreadyRead
-        } else 0
-        val increment = checkpoint.durationMs - if (newStep) 0 else checkNotNull(previous).lastStepDurationMs
-        sessions.save(ReadingSessionEntity(checkpoint.sessionId, chapter.bookId, checkpoint.round,
-            (previous?.durationMs ?: 0) + increment, (previous?.newChars ?: 0) + newChars,
-            maxOf(previous?.endedAt ?: 0, checkpoint.endedAt), checkpoint.step, checkpoint.durationMs))
-        if (newStep) sessions.saveChapter(ReadingSessionChapterEntity(checkpoint.sessionId, key, fingerprint,
-            range.start, range.end, checkpoint.step))
-        if (newStep) onRangesChanged?.invoke(chapter.bookId)
+    suspend fun recordReading(checkpoint: ReadingCheckpoint) {
+        var notifyPreviousEnd: Long? = null
+        var shouldNotifySession = false
+        db.withTransaction {
+            val (chapter, fingerprint, range) = checkpoint.viewport
+            val key = chapter.memoryKey()
+            val actual = db.chapterDao().find(chapter.bookId, chapter.ordinal)?.toDomain()
+            if (actual?.memoryKey() != key) return@withTransaction
+            val previous = sessions.find(checkpoint.sessionId)
+            check(previous == null || (previous.bookId == chapter.bookId && previous.round == checkpoint.round))
+            val newStep = previous == null || checkpoint.step > previous.lastStep
+            if (previous != null && (checkpoint.step < previous.lastStep ||
+                    (!newStep && checkpoint.durationMs <= previous.lastStepDurationMs))) return@withTransaction
+            if (previous == null) {
+                notifyPreviousEnd = sessions.sessions(chapter.bookId, checkpoint.round).firstOrNull()?.endedAt
+                shouldNotifySession = true
+            }
+            val newChars = if (newStep) {
+                val alreadyRead = dao.overlapping(chapter.bookId, checkpoint.round, key, fingerprint, range.start, range.end)
+                    .map { TextRange(maxOf(it.start, range.start), minOf(it.endExclusive, range.end)) }
+                    .coalesce().sumOf { it.end - it.start }
+                merge(chapter, fingerprint, range, manual = false, readingRound = checkpoint.round)
+                range.end - range.start - alreadyRead
+            } else 0
+            val increment = checkpoint.durationMs - if (newStep) 0 else checkNotNull(previous).lastStepDurationMs
+            sessions.save(ReadingSessionEntity(checkpoint.sessionId, chapter.bookId, checkpoint.round,
+                (previous?.durationMs ?: 0) + increment, (previous?.newChars ?: 0) + newChars,
+                maxOf(previous?.endedAt ?: 0, checkpoint.endedAt), checkpoint.step, checkpoint.durationMs))
+            if (newStep) sessions.saveChapter(ReadingSessionChapterEntity(checkpoint.sessionId, key, fingerprint,
+                range.start, range.end, checkpoint.step))
+            if (newStep) onRangesChanged?.invoke(chapter.bookId)
+        }
+        if (shouldNotifySession) {
+            onSessionRecorded?.invoke(
+                checkpoint.viewport.chapter.bookId,
+                checkpoint.round,
+                checkpoint.viewport.chapter.title,
+                checkpoint.endedAt,
+                notifyPreviousEnd,
+            )
+        }
     }
 
-    private suspend fun merge(chapter: Chapter, fingerprint: String, range: TextRange, manual: Boolean, readingRound: Int = round) {
+    private suspend fun merge(chapter: Chapter, fingerprint: String, range: TextRange, manual: Boolean, readingRound: Int) {
         val book = chapter.bookId
         val key = chapter.memoryKey()
         val touching = dao.touching(book, readingRound, key, fingerprint, manual, range.start, range.end)
@@ -144,6 +174,7 @@ class ReadingMemoryRepository(
     }
 
     suspend fun supplement(bookId: String, first: Int, last: Int): Int = withContext(Dispatchers.IO) {
+        val readingRound = activeRound(bookId)
         var count = 0
         for (chapter in books.chapters(bookId).filter { it.ordinal in first..last }) {
             currentCoroutineContext().ensureActive()
@@ -152,7 +183,7 @@ class ReadingMemoryRepository(
             val fingerprint = chapterFingerprint(text)
             db.withTransaction {
                 if (db.chapterDao().find(bookId, chapter.ordinal)?.toDomain()?.memoryKey() == chapter.memoryKey()) {
-                    merge(chapter, fingerprint, TextRange(0, text.length), manual = true)
+                    merge(chapter, fingerprint, TextRange(0, text.length), manual = true, readingRound = readingRound)
                     count++
                 }
             }
@@ -162,7 +193,7 @@ class ReadingMemoryRepository(
     }
 
     suspend fun withdraw(bookId: String) {
-        dao.clearManual(bookId, round)
+        dao.clearManual(bookId, activeRound(bookId))
         onRangesChanged?.invoke(bookId)
     }
 
@@ -191,7 +222,7 @@ class ReadingMemoryRepository(
             check(chapterFingerprint(text) == passage.fingerprint && offset in passage.range.start until passage.range.end)
             db.withTransaction {
                 check(db.chapterDao().find(bookId, chapter.ordinal)?.toDomain()?.memoryKey() == key)
-                val rows = dao.ranges(bookId, round).filter { it.chapterKey == key }
+                val rows = dao.ranges(bookId, activeRound(bookId)).filter { it.chapterKey == key }
                 check(validRanges(rows, passage.fingerprint, text.length).any { offset in it.start until it.end })
                 books.saveProgress(bookId, chapter.ordinal, offset, chapter.remoteUrl)
             }
@@ -201,7 +232,8 @@ class ReadingMemoryRepository(
     fun search(chapter: Chapter, before: Int, keyword: String) = flow {
         val word = keyword.trim()
         if (word.isEmpty()) return@flow
-        val ranges = dao.ranges(chapter.bookId, round).groupBy { it.chapterKey }
+        val readingRound = activeRound(chapter.bookId)
+        val ranges = dao.ranges(chapter.bookId, readingRound).groupBy { it.chapterKey }
         val chapters = books.chapters(chapter.bookId)
         val origin = chapters.firstOrNull { it.memoryKey() == chapter.memoryKey() } ?: return@flow
         val knownKeys = chapters.mapTo(hashSetOf()) { it.memoryKey() }
@@ -237,7 +269,8 @@ class ReadingMemoryRepository(
     }.buffer(0).flowOn(Dispatchers.IO).takeWhile { books.exists(chapter.bookId) }
 
     suspend fun makeAnchor(chapter: Chapter, fingerprint: String, text: String, selection: TextRange): TextAnchor {
-        val range = validRanges(dao.ranges(chapter.bookId, round).filter { it.chapterKey == chapter.memoryKey() },
+        val readingRound = activeRound(chapter.bookId)
+        val range = validRanges(dao.ranges(chapter.bookId, readingRound).filter { it.chapterKey == chapter.memoryKey() },
             fingerprint, text.length).firstOrNull { it.contains(selection) } ?: selection
         return anchor(chapter, text, fingerprint, selection, range)
     }
@@ -248,7 +281,8 @@ class ReadingMemoryRepository(
             text.substring(safeStart(text, maxOf(allowed.start, hit.start - 24)), hit.start),
             text.substring(hit.end, safeEnd(text, minOf(allowed.end, hit.end + 24))))
 
-    suspend fun passage(bookId: String, anchor: TextAnchor, searchBoundary: SearchBoundary? = null): Passage? = withContext(Dispatchers.IO) {
+    suspend fun passage(bookId: String, anchor: TextAnchor, searchBoundary: SearchBoundary? = null, round: Int? = null): Passage? = withContext(Dispatchers.IO) {
+        val readingRound = round ?: activeRound(bookId)
         val chapters = books.chapters(bookId)
         val boundary = if (searchBoundary == null) null else {
             val current = chapters.singleOrNull { it.memoryKey() == searchBoundary.chapter.memoryKey() }
@@ -256,7 +290,7 @@ class ReadingMemoryRepository(
             searchBoundary.copy(chapter = current)
         }
         val original = chapters.firstOrNull { it.memoryKey() == anchor.chapterKey }
-        val rows = dao.ranges(bookId, round).groupBy { it.chapterKey }
+        val rows = dao.ranges(bookId, readingRound).groupBy { it.chapterKey }
         val originalText = original?.let { loadLocal(it) }
         if (original != null && originalText != null && chapterFingerprint(originalText) == anchor.fingerprint &&
             anchor.start in originalText.indices && anchor.endExclusive in (anchor.start + 1)..originalText.length &&
@@ -297,7 +331,7 @@ class ReadingMemoryRepository(
         if (if (forward) passage.range.end != current.length else passage.range.start != 0) return@withContext null
         val next = books.chapter(chapter.bookId, chapter.ordinal + if (forward) 1 else -1) ?: return@withContext null
         val text = loadLocal(next) ?: return@withContext null
-        val rows = dao.ranges(chapter.bookId, round).filter { it.chapterKey == next.memoryKey() }
+        val rows = dao.ranges(chapter.bookId, activeRound(chapter.bookId)).filter { it.chapterKey == next.memoryKey() }
         val fingerprint = chapterFingerprint(text)
         val boundary = passage.searchBoundary
         val ranges = validRanges(rows, fingerprint, text.length)
@@ -306,11 +340,13 @@ class ReadingMemoryRepository(
         range?.let { Passage(next, it, text.substring(it.start, it.end), if (forward) it.start else it.end - 1, fingerprint, boundary) }
     }
 
-    suspend fun reunions(chapter: Chapter, fingerprint: String, text: String, visible: TextRange): List<ReadingMemoryEntity> =
-        db.withTransaction {
+    suspend fun reunions(chapter: Chapter, fingerprint: String, text: String, visible: TextRange): List<ReadingMemoryEntity> {
+        val newReunions = mutableListOf<Triple<Int, ReadingMemoryEntity, Long>>()
+        val result = db.withTransaction {
+            val readingRound = activeRound(chapter.bookId)
             val ordinals = books.chapters(chapter.bookId).associate { it.memoryKey() to it.ordinal }
             val key = chapter.memoryKey()
-            dao.records(chapter.bookId, round).filter { record ->
+            dao.records(chapter.bookId, readingRound).filter { record ->
                 if (record.kind != "clue" || record.archivedAt != null || !record.reminders) return@filter false
                 val origin = ordinals[record.anchor.chapterKey] ?: return@filter false
                 if (chapter.ordinal <= origin) return@filter false
@@ -324,10 +360,17 @@ class ReadingMemoryRepository(
                     val start = text.indexOf(word, visible.start)
                     if (start >= 0 && start <= visible.end - word.length) TextRange(start, start + word.length) else null
                 }.minByOrNull { it.start } ?: return@filter false
-                dao.insertOccurrence(MemoryOccurrenceEntity(record.id, key, fingerprint, hit.start, hit.end, System.currentTimeMillis()))
+                val now = System.currentTimeMillis()
+                dao.insertOccurrence(MemoryOccurrenceEntity(record.id, key, fingerprint, hit.start, hit.end, now))
+                newReunions.add(Triple(readingRound, record, now))
                 true
             }
         }
+        newReunions.forEach { (readingRound, record, occurredAt) ->
+            onReunion?.invoke(chapter.bookId, readingRound, record, chapter.title, occurredAt)
+        }
+        return result
+    }
 
     private fun safeStart(text: String, offset: Int) =
         if (offset in 1 until text.length && text[offset].isLowSurrogate()) offset + 1 else offset

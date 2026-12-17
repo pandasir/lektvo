@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lektvo.reader.domain.keepsake.BookSeal
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.source.SourceKind
 import com.lektvo.reader.ui.bookshelf.JacketImage
@@ -37,19 +38,25 @@ fun formatCharCount(chars: Int): String = when {
 }
 
 private enum class Action(val label: String) {
-    TOC("目录"), MEMORY("拾遗册"), EDIT("编辑信息"), COVER("更换封面"), RESTART("从头阅读"), DELETE("删除书籍")
+    TOC("目录"), MEMORY("拾遗册"), SEAL("藏书印"), EDIT("编辑信息"), COVER("更换封面"), RESTART("从头阅读"), REREAD("开始重读"), DELETE("删除书籍")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit,
-                onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit, onRecap: () -> Unit = {}) {
+                onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit, onRecap: () -> Unit = {},
+                onOpenKeepsake: (Int) -> Unit = {}) {
     val app = LocalAppContainer.current
     val details by remember(id) {
-        combine(app.books.observeShelf(), app.sources.observeEnabled(SourceKind.BOOK)) { items, sources ->
-            items.find { it.book.id == id }?.toCard(sources.map { it.url }.toSet())
+        combine(
+            app.books.observeShelf(),
+            app.sources.observeEnabled(SourceKind.BOOK),
+            app.readingKeepsake.observeCompletedRoundCounts(),
+        ) { items, sources, rounds ->
+            items.find { it.book.id == id }?.toCard(sources.map { it.url }.toSet(), rounds[id] ?: 0)
         }
     }.collectAsStateWithLifecycle(initialValue = null)
+    val keepsakes by remember(id) { app.readingKeepsake.observeKeepsakes(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val chapters by remember(id) { app.books.observeChapters(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val card = details ?: return
     val scope = rememberCoroutineScope()
@@ -108,6 +115,34 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                 }
                 if (card.started) TextButton(onClick = onRecap, modifier = Modifier.fillMaxWidth()) { Text("前情回顾") }
                 if (card.isRemote) TextButton(onClick = { showNurture = true }, modifier = Modifier.fillMaxWidth()) { Text("养书计划") }
+                TextButton(onClick = { action = Action.SEAL }, modifier = Modifier.fillMaxWidth()) {
+                    val sealSummary = when {
+                        card.hideCoverSeal -> "已隐藏封面印记"
+                        card.coverSeal != null -> "当前印记：${card.coverSeal.label}"
+                        else -> "未印"
+                    }
+                    Text("藏书印 · $sealSummary")
+                }
+                if (keepsakes.isNotEmpty()) {
+                    TextButton(
+                        onClick = { onOpenKeepsake(keepsakes.first().round) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("完本书笺（共 ${keepsakes.size} 轮）")
+                    }
+                } else if (card.started) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                val created = app.readingKeepsake.confirmFinished(id)
+                                if (created != null) onOpenKeepsake(created.round)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("确认本轮读毕并留存书笺")
+                    }
+                }
                 Row(Modifier.fillMaxWidth().clickable { action = Action.TOC }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.List, null, tint = colors.primary)
                     Text("目录", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
@@ -156,7 +191,33 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                 }
             }
         }
+        Action.SEAL -> ModalBottomSheet(onDismissRequest = dismiss) {
+            SealPickerSheet(
+                card = card,
+                onSelectManual = { seal ->
+                    scope.launch { app.readingKeepsake.setManualSeal(id, seal) }
+                },
+                onToggleHide = { hide ->
+                    scope.launch { app.readingKeepsake.setHideCoverSeal(id, hide) }
+                },
+            )
+        }
         Action.RESTART -> LaunchedEffect(Unit) { dismiss(); onRead(0) }
+        Action.REREAD -> AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("开始新一轮重读？") },
+            text = { Text("将保留第 ${card.currentRound} 轮的书笺、感想与拾遗记录，并从第一章开启第 ${card.currentRound + 1} 轮独立阅读。") },
+            dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        app.readingKeepsake.startReread(id)
+                        dismiss()
+                        onRead(0)
+                    }
+                }) { Text("开始重读") }
+            },
+        )
         Action.DELETE -> AlertDialog(onDismissRequest = dismiss, title = { Text("删除《${card.title}》？") },
             text = { Text("将同时删除本地副本、缓存、阅读进度、已读历史与拾遗记录。") }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
             confirmButton = {
@@ -178,6 +239,75 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
             dismiss()
             onResumeMemory()
         }
+    }
+}
+
+@Composable
+private fun SealPickerSheet(
+    card: ShelfCard,
+    onSelectManual: (BookSeal?) -> Unit,
+    onToggleHide: (Boolean) -> Unit,
+) {
+    val autoSeal = BookSeal.forCompletedRounds(card.completedRounds)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("藏书印", style = MaterialTheme.typography.titleLarge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            JacketImage(card, Modifier.size(72.dp, 105.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(card.title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (autoSeal != null) "自动印：${autoSeal.label}（已读毕 ${card.completedRounds} 轮）" else "读毕后自动加盖读毕 / 重温 / 三阅印",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val options: List<Pair<String, BookSeal?>> = listOf(
+                "自动" to null,
+                BookSeal.TREASURED.label to BookSeal.TREASURED,
+                BookSeal.FOLLOWING.label to BookSeal.FOLLOWING,
+            )
+            options.forEach { (label, value) ->
+                FilterChip(
+                    selected = card.manualSeal == value,
+                    onClick = { onSelectManual(value) },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("在封面显示藏书印", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "关闭后，生成封面、网络封面与自选封面均隐藏印记",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = !card.hideCoverSeal,
+                onCheckedChange = { show -> onToggleHide(!show) },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
     }
 }
 

@@ -63,4 +63,13 @@ interface BookDao {
 
     @Query("SELECT COUNT(*) FROM book")
     suspend fun count(): Int
+
+    @Query("UPDATE book SET currentRound = :round WHERE id = :id")
+    suspend fun updateCurrentRound(id: String, round: Int)
+
+    @Query("UPDATE book SET manualSeal = :seal WHERE id = :id")
+    suspend fun updateManualSeal(id: String, seal: String?)
+
+    @Query("UPDATE book SET hideCoverSeal = :hide WHERE id = :id")
+    suspend fun updateHideCoverSeal(id: String, hide: Boolean)
 }

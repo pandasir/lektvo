@@ -45,14 +45,19 @@ import com.lektvo.reader.ui.source.SourceSearchScreen
 import com.lektvo.reader.ui.settings.SettingsScreen
 import com.lektvo.reader.ui.recap.ReadingRecapScreen
 import com.lektvo.reader.ui.memory.GlobalMemoryScreen
+import com.lektvo.reader.ui.keepsake.KeepsakeScreen
+import com.lektvo.reader.ui.keepsake.MeScreen
 import kotlinx.serialization.Serializable
 
 object Routes {
     const val SUBSCRIPTIONS = "subscriptions"
     const val SHELF = "shelf"
     const val IMPORT = "import"
+    const val ME = "me"
     const val SETTINGS = "settings"
     const val MEMORY = "memory"
+    const val KEEPSAKE = "keepsake/{bookId}/{round}"
+    fun keepsake(bookId: String, round: Int) = "keepsake/$bookId/$round"
     const val RECAP = "recap/{bookId}"
     fun recap(bookId: String) = "recap/$bookId"
     const val DETAIL = "details/{bookId}"
@@ -126,7 +131,7 @@ private val destinations = linkedMapOf(
     Routes.SHELF to ("书架" to Icons.Outlined.LibraryBooks),
     Routes.SOURCE_SEARCH to ("搜书" to Icons.Outlined.Search),
     Routes.MEMORY to ("拾遗" to Icons.Outlined.BookmarkBorder),
-    Routes.SETTINGS to ("设置" to Icons.Outlined.Settings),
+    Routes.ME to ("我的" to Icons.Outlined.Person),
 )
 
 @Composable
@@ -299,8 +304,35 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 onBack = { navController.popBackStack() },
             )
         }
+        composable(Routes.ME) {
+            MeScreen(
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
+                onOpenDetails = { bookId -> navController.navigate("details/$bookId") },
+                onOpenKeepsake = { bookId, round -> navController.navigate(Routes.keepsake(bookId, round)) },
+            )
+        }
+        composable(
+            route = Routes.KEEPSAKE,
+            arguments = listOf(
+                navArgument("bookId") { type = NavType.StringType },
+                navArgument("round") { type = NavType.IntType; defaultValue = 1 },
+            ),
+        ) { entry ->
+            val id = entry.arguments?.getString("bookId").orEmpty()
+            val round = entry.arguments?.getInt("round") ?: 1
+            KeepsakeScreen(
+                bookId = id,
+                initialRound = round,
+                onBack = { navController.popBackStack() },
+                onOpenBook = { navController.navigate(Routes.reader(id)) },
+            )
+        }
         composable(Routes.SETTINGS) {
-            SettingsScreen(onSources = { navController.navigate(Routes.SOURCES) })
+            SettingsScreen(
+                onSources = { navController.navigate(Routes.SOURCES) },
+                onBack = if (navController.previousBackStackEntry != null) ({ navController.popBackStack() }) else null,
+            )
         }
         composable(Routes.MEMORY) { GlobalMemoryScreen(onBack = { navController.navigate(Routes.SHELF) }, onOpenBook = { navController.navigate(Routes.reader(it)) }) }
         composable(Routes.RECAP, arguments = listOf(navArgument("bookId") { type = NavType.StringType })) { entry ->
@@ -337,6 +369,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                     navController.currentBackStackEntry?.savedStateHandle?.set("relinkMemory", recordId)
                 },
                 onRecap = { navController.navigate(Routes.recap(id)) },
+                onOpenKeepsake = { round -> navController.navigate(Routes.keepsake(id, round)) },
                 onRead = { chapter ->
                     val previous = navController.previousBackStackEntry
                     navController.popBackStack()
@@ -355,6 +388,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
             val restoreMemoryPosition by entry.savedStateHandle.getStateFlow("restoreMemoryPosition", false).collectAsStateWithLifecycle()
             ReaderScreen(
                 onDetails = { navController.navigate("details/$bookId") },
+                onOpenKeepsake = { round -> navController.navigate(Routes.keepsake(bookId, round)) },
                 selectedChapter = jump,
                 onConsumed = { entry.savedStateHandle.set<Int?>("jump", null) },
                 relinkRecordId = relink,

@@ -11,12 +11,16 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import android.icu.text.BreakIterator
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -27,10 +31,16 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lektvo.reader.R
+import com.lektvo.reader.domain.keepsake.BookSeal
+import com.lektvo.reader.ui.common.theme.Clay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -151,6 +161,7 @@ fun BookCover(
     author: String? = null,
     template: String? = null,
     mode: String? = null,
+    seal: BookSeal? = null,
     onTint: ((Color) -> Unit)? = null,
 ) {
     val container = LocalAppContainer.current
@@ -207,6 +218,15 @@ fun BookCover(
             }
         }
         if (night) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .17f)))
+        if (seal != null) {
+            CoverSealStamp(
+                seal = seal,
+                compact = maxWidth <= 76.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(if (maxWidth <= 76.dp) 4.dp else 6.dp),
+            )
+        }
         if (onTint != null) LaunchedEffect(bitmap, jacket, targetWidth) {
             val color = withContext(Dispatchers.Default) {
                 val sample = bitmap ?: store.artwork(container.appContext.resources, jacket.image, targetWidth)
@@ -244,5 +264,32 @@ fun PaperScene(wide: Boolean, tint: Color, modifier: Modifier) {
             Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         }
         Box(Modifier.matchParentSize().background(tint.copy(alpha = .07f)))
+    }
+}
+
+@Composable
+fun CoverSealStamp(
+    seal: BookSeal,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(3.dp),
+        color = Clay.copy(alpha = 0.92f),
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.35f)),
+        shadowElevation = 1.dp,
+        modifier = modifier.semantics { contentDescription = "藏书印：${seal.label}" },
+    ) {
+        Text(
+            text = seal.label,
+            color = Color.White,
+            fontSize = if (compact) 9.sp else 11.sp,
+            lineHeight = if (compact) 11.sp else 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 4.dp else 6.dp,
+                vertical = if (compact) 1.dp else 2.dp,
+            ),
+        )
     }
 }

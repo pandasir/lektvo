@@ -20,6 +20,8 @@ import com.lektvo.reader.domain.source.ChapterLocator
 import com.lektvo.reader.domain.source.SourceBook
 import android.os.SystemClock
 import android.graphics.Typeface
+import com.lektvo.reader.domain.keepsake.LastPageDisposition
+import com.lektvo.reader.domain.keepsake.ReadingKeepsake
 import com.lektvo.reader.domain.memory.ReadingCheckpoint
 import com.lektvo.reader.domain.memory.ReadingSessionTracker
 import kotlinx.coroutines.channels.Channel
@@ -59,6 +61,7 @@ data class ReaderUiState(
     val addingPreview: Boolean = false,
     val addedBookId: String? = null,
     val addPreviewError: String? = null,
+    val lastPagePrompt: LastPageDisposition? = null,
 ) {
     val pageCount: Int get() = paginated?.pageCount ?: 0
     val progressPercent: Float
@@ -93,6 +96,7 @@ class ReaderViewModel private constructor(
     constructor(container: AppContainer, previewBook: SourceBook) : this(container, null, previewBook)
 
     internal val readingMemory get() = container.readingMemory
+    internal val readingKeepsake get() = container.readingKeepsake
     private val readingWrites = bookId?.let {
         Channel<ReadingCheckpoint>(Channel.UNLIMITED).also { queue ->
             container.appScope.launch {
@@ -183,6 +187,7 @@ class ReaderViewModel private constructor(
                 _state.update { it.copy(loading = false) }
                 return@launch
             }
+            session.setRound(book.currentRound)
             pendingSourceOffset = progress?.charOffset ?: 0
             // 网络书的目录会变：按地址（再按标题）重定位，序号只作兜底
             val restoredIndex = if (progress == null) {
@@ -205,6 +210,7 @@ class ReaderViewModel private constructor(
             viewModelScope.launch {
                 container.books.observeBook(bookId).collect { updated ->
                     if (updated != null) {
+                        session.setRound(updated.currentRound)
                         _state.update { it.copy(book = updated) }
                     } else {
                         loadJob?.cancel()
@@ -541,6 +547,7 @@ class ReaderViewModel private constructor(
             }
             else -> {
                 _state.update { it.copy(boundaryHint = "已经是全书最后一页") }
+                onReachedLastPage()
                 false
             }
         }
@@ -678,6 +685,45 @@ class ReaderViewModel private constructor(
         if (bookId == null) return
         // 用应用级作用域：退出阅读器时 ViewModel 会被立刻清掉，viewModelScope 里的写入会被取消
         container.appScope.launch { persistProgress() }
+    }
+
+    private fun onReachedLastPage() {
+        val id = bookId ?: return
+        viewModelScope.launch {
+            val disposition = container.readingKeepsake.evaluateBookLastPage(id, atLastPage = true)
+            when (disposition) {
+                LastPageDisposition.CAUGHT_UP -> _state.update {
+                    it.copy(boundaryHint = "已追平最新章节", lastPagePrompt = disposition)
+                }
+                LastPageDisposition.OFFER_FINISH -> _state.update {
+                    it.copy(lastPagePrompt = disposition)
+                }
+                LastPageDisposition.ALREADY_FINISHED,
+                LastPageDisposition.NOT_AT_END -> Unit
+            }
+        }
+    }
+
+    fun dismissLastPagePrompt() {
+        _state.update { it.copy(lastPagePrompt = null) }
+    }
+
+    suspend fun confirmFinished(reflection: String = ""): ReadingKeepsake? {
+        val id = bookId ?: return null
+        session.checkpoint()
+        val keepsake = container.readingKeepsake.confirmFinished(id, reflection)
+        _state.update { it.copy(lastPagePrompt = null) }
+        return keepsake
+    }
+
+    suspend fun startReread(): Int? {
+        val id = bookId ?: return null
+        session.close()
+        val nextRound = container.readingKeepsake.startReread(id) ?: return null
+        session.setRound(nextRound)
+        _state.update { it.copy(lastPagePrompt = null) }
+        jumpToChapter(0)
+        return nextRound
     }
 }
 

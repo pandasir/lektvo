@@ -58,4 +58,14 @@ interface ReadingSessionDao {
 
     @Query("SELECT bookId, MAX(endedAt) AS endedAt FROM reading_session WHERE round = :round GROUP BY bookId")
     fun observeLastReading(round: Int): Flow<List<LastReading>>
+
+    @Query("""SELECT s.bookId, MAX(s.endedAt) AS endedAt FROM reading_session s
+        JOIN book b ON b.id = s.bookId AND b.currentRound = s.round GROUP BY s.bookId""")
+    fun observeLastReadingActiveRound(): Flow<List<LastReading>>
+
+    @Query("SELECT * FROM reading_session ORDER BY endedAt DESC")
+    fun observeAllSessions(): Flow<List<ReadingSessionEntity>>
+
+    @Query("SELECT * FROM reading_session ORDER BY endedAt DESC")
+    suspend fun listAllSessions(): List<ReadingSessionEntity>
 }

@@ -111,6 +111,14 @@ class AppContainer(val appContext: Context) {
 
     private val localSource: LocalTxtSource by lazy { LocalTxtSource(files, books) }
 
+    val readingKeepsake by lazy {
+        com.lektvo.reader.data.ReadingKeepsakeRepository(database, books)
+    }
+
+    val keepsakeExporter by lazy {
+        com.lektvo.reader.data.keepsake.KeepsakeImageExporter(appContext)
+    }
+
     val readingMemory by lazy {
         com.lektvo.reader.data.ReadingMemoryRepository(
             db = database,
@@ -118,6 +126,12 @@ class AppContainer(val appContext: Context) {
             local = localSource,
             cache = chapterCache,
             onRangesChanged = { bookId -> serialNurture.recalculate(bookId) },
+            onReunion = { bookId, round, record, chapterTitle, occurredAt ->
+                readingKeepsake.onReunion(bookId, round, record.id, record.keywords, chapterTitle, occurredAt)
+            },
+            onSessionRecorded = { bookId, round, chapterTitle, occurredAt, previousEndedAt ->
+                readingKeepsake.onSessionRecorded(bookId, round, chapterTitle, occurredAt, previousEndedAt)
+            },
         )
     }
 

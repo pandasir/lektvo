@@ -22,7 +22,7 @@ class ReadingSessionTracker(
     private val elapsed: () -> Long,
     private val wallTime: () -> Long,
     private val save: (ReadingCheckpoint) -> Unit,
-    private val round: Int = FIRST_READING_ROUND,
+    private var round: Int = FIRST_READING_ROUND,
 ) {
     private data class Exposure(val viewport: ReadingViewport, val start: Long, val startedAt: Long, val step: Int)
 
@@ -58,6 +58,13 @@ class ReadingSessionTracker(
     fun hide() {
         checkpoint()
         exposure = null
+    }
+
+    fun setRound(value: Int) {
+        val next = value.coerceAtLeast(FIRST_READING_ROUND)
+        if (next == round) return
+        close()
+        round = next
     }
 
     fun close() {

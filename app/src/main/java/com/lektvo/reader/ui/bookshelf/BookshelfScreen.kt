@@ -326,7 +326,7 @@ private fun Filters(state: BookshelfUiState, vm: BookshelfViewModel) {
 internal fun JacketImage(card: ShelfCard, modifier: Modifier, onTint: ((Color) -> Unit)? = null) {
     BookCover(card.title, modifier, bookId = card.id, author = card.author, template = card.coverTemplate,
         mode = card.coverMode, coverUrl = card.coverUrl, sourceId = card.sourceId,
-        sourceBookUrl = card.sourceBookUrl, onTint = onTint)
+        sourceBookUrl = card.sourceBookUrl, seal = card.coverSeal, onTint = onTint)
 }
 
 @Composable

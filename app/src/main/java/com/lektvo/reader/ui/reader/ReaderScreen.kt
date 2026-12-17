@@ -135,6 +135,7 @@ import androidx.compose.ui.platform.testTag
 import com.lektvo.reader.data.ReadingMemoryRepository
 import com.lektvo.reader.data.db.ReadingMemoryEntity
 import com.lektvo.reader.data.db.TextAnchor
+import com.lektvo.reader.domain.keepsake.LastPageDisposition
 import com.lektvo.reader.domain.memory.FIRST_READING_ROUND
 import com.lektvo.reader.domain.memory.READING_IDLE_MS
 import com.lektvo.reader.domain.memory.READING_STABLE_MS
@@ -173,6 +174,7 @@ fun ReaderScreen(
     viewModel: ReaderViewModel,
     onBack: () -> Unit,
     onDetails: (() -> Unit)? = null,
+    onOpenKeepsake: ((Int) -> Unit)? = null,
     selectedChapter: Int? = null,
     onConsumed: () -> Unit = {},
     onPreviewAdded: (String) -> Unit = {},
@@ -411,7 +413,7 @@ fun ReaderScreen(
             try {
                 val anchor = memory.makeAnchor(chapter.copy(bookId = id), layout.fingerprint, layout.sourceText, range)
                 val now = System.currentTimeMillis()
-                editor = ReadingMemoryEntity(UUID.randomUUID().toString(), id, FIRST_READING_ROUND, anchor, kind,
+                editor = ReadingMemoryEntity(UUID.randomUUID().toString(), id, state.book?.currentRound ?: FIRST_READING_ROUND, anchor, kind,
                     anchor.excerpt.takeIf { kind == "clue" }.orEmpty(), "", "", true, 1, null, now, now)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -674,6 +676,37 @@ fun ReaderScreen(
                 title = { Text("加入书架后保存拾遗") }, text = { Text("入架后会保留这次选中的原文。") },
                 dismissButton = { TextButton(onClick = { askToAdd = false; pendingEditor = null }) { Text("取消") } },
                 confirmButton = { TextButton(onClick = { askToAdd = false; addPreview?.invoke() }) { Text("加入书架") } })
+        }
+        state.lastPagePrompt?.let { prompt ->
+            val isCaughtUp = prompt == LastPageDisposition.CAUGHT_UP
+            AlertDialog(
+                onDismissRequest = viewModel::dismissLastPagePrompt,
+                title = { Text(if (isCaughtUp) "已追平最新章节" else "已读至全书末页") },
+                text = {
+                    Text(
+                        if (isCaughtUp) {
+                            "连载追平不会自动生成完本纪念，新增章节后可正常续读。如果本书已经完结，你可以手动确认读毕并留存书笺。"
+                        } else {
+                            "确认本轮读毕后，将保留当前轮次的统计快照与完本书笺，感想可稍后随时填写。"
+                        },
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissLastPagePrompt) {
+                        Text(if (isCaughtUp) "暂不" else "稍后填写")
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                val created = viewModel.confirmFinished()
+                                if (created != null) onOpenKeepsake?.invoke(created.round)
+                            }
+                        },
+                    ) { Text("确认读毕") }
+                },
+            )
         }
         if (bookOpen && chapter != null) {
             MemoryBook(memory, chapter.bookId, state.chapters.size, { bookOpen = false }, { openPassage(it) },

@@ -28,6 +28,9 @@ fun BookEntity.toDomain(): Book {
         intro = intro,
         coverTemplate = coverTemplate,
         coverMode = coverMode,
+        currentRound = currentRound.coerceAtLeast(1),
+        manualSeal = manualSeal,
+        hideCoverSeal = hideCoverSeal,
     )
 }
 
@@ -48,6 +51,9 @@ fun Book.toEntity(): BookEntity = BookEntity(
     intro = intro,
     coverTemplate = coverTemplate,
     coverMode = coverMode,
+    currentRound = currentRound.coerceAtLeast(1),
+    manualSeal = manualSeal,
+    hideCoverSeal = hideCoverSeal,
 )
 
 fun ChapterEntity.toDomain(): Chapter = Chapter(

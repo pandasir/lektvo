@@ -37,6 +37,12 @@ data class Book(
     val intro: String? = null,
     val coverTemplate: String? = null,
     val coverMode: String? = null,
+    /** 当前阅读轮次，默认首轮 1；仅主动「开始重读」时递增。 */
+    val currentRound: Int = 1,
+    /** 手动指定的藏书印名称（null 表示自动按读毕轮次生成）。 */
+    val manualSeal: String? = null,
+    /** 是否在书籍封面上隐藏藏书印。 */
+    val hideCoverSeal: Boolean = false,
 ) {
     val isRemote: Boolean get() = sourceId != null
 }

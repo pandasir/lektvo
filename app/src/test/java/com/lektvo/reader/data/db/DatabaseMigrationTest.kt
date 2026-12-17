@@ -190,6 +190,47 @@ class DatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun v1ToV7SupportsNurturePlansAndUpdateHistory() = runTest {
+        seedV1()
+        val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+        opened = room
+
+        assertNull(room.serialNurtureDao().latestPlan("b1"))
+        room.serialNurtureDao().upsertPlan(
+            BookNurturePlanEntity(
+                bookId = "b1",
+                planRound = 1,
+                readingRound = 1,
+                status = "ACTIVE",
+                targetKind = "CHAPTERS",
+                targetValue = 50,
+                startChapterKey = "txt:0",
+                startChapterTitle = "第一章",
+                startOrdinal = 0,
+                createdAt = 1000L,
+                updatedAt = 1000L,
+            ),
+        )
+        room.serialNurtureDao().insertUpdateHistory(
+            BookUpdateHistoryEntity(
+                id = "u1",
+                bookId = "b1",
+                checkedAt = 2000L,
+                addedChapters = 2,
+                removedChapters = 0,
+                totalChapters = 4,
+                addedUrls = "url1\nurl2",
+            ),
+        )
+        assertEquals(50L, room.serialNurtureDao().latestPlan("b1")?.targetValue)
+        assertEquals(1, room.serialNurtureDao().updateHistorySince("b1", 0L).size)
+
+        room.bookDao().delete("b1")
+        assertNull(room.serialNurtureDao().latestPlan("b1"))
+        assertTrue(room.serialNurtureDao().updateHistorySince("b1", 0L).isEmpty())
+    }
+
     /** 按 v1 的实际结构造一个旧库，模拟已安装用户升级。 */
     private fun seedV1() {
         val file: File = context.getDatabasePath(dbName)

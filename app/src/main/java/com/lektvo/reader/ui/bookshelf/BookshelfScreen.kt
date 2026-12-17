@@ -67,10 +67,19 @@ fun BookshelfScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            val singleRemote = state.singleSelectedRemoteBook
+            var nurtureTarget by remember { mutableStateOf<ShelfCard?>(null) }
             when {
                 state.selectionMode -> SelectionTopBar(
                     count = state.selected.size,
                     allSelected = state.items.isNotEmpty() && state.selected.size >= state.items.size,
+                    canNurture = singleRemote != null,
+                    onNurture = {
+                        singleRemote?.let {
+                            nurtureTarget = it
+                            viewModel.exitSelection()
+                        }
+                    },
                     onClose = viewModel::exitSelection,
                     onToggleSelectAll = {
                         if (state.items.isNotEmpty() && state.selected.size >= state.items.size) {
@@ -103,7 +112,16 @@ fun BookshelfScreen(
                     onSecondaryAction = onOpenSources,
                     modifier = Modifier.fillMaxSize(),
                 )
-                else -> Library(state, viewModel, onDetails, onOpenRecap)
+                else -> Library(state, viewModel, onDetails, onOpenRecap, onManageNurture = { nurtureTarget = it })
+            }
+            nurtureTarget?.let { target ->
+                com.lektvo.reader.ui.common.NurturePlanSheet(
+                    bookId = target.id,
+                    bookTitle = target.title,
+                    onDismiss = { nurtureTarget = null },
+                    onRead = { viewModel.open(target.id) },
+                    onRecap = { onOpenRecap(target.id) },
+                )
             }
         }
     }
@@ -111,7 +129,7 @@ fun BookshelfScreen(
     if (state.confirmDeleteSelected) {
         DeleteConfirmDialog(
             title = "删除选中的 ${state.selected.size} 本书？",
-            message = "将同时删除所选版本的本地副本、缓存、阅读进度、已读历史与拾遗记录。",
+            message = "将同时删除所选版本的本地副本、缓存、阅读进度、已读历史、拾遗记录与养书计划。",
             onConfirm = viewModel::confirmDeleteSelected,
             onDismiss = viewModel::cancelDeleteSelected,
         )
@@ -189,6 +207,8 @@ private fun SearchSummary(count: Int, query: String) {
 private fun SelectionTopBar(
     count: Int,
     allSelected: Boolean,
+    canNurture: Boolean,
+    onNurture: () -> Unit,
     onClose: () -> Unit,
     onToggleSelectAll: () -> Unit,
     onDelete: () -> Unit,
@@ -209,6 +229,11 @@ private fun SelectionTopBar(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 modifier = Modifier.weight(1f),
             )
+            if (canNurture) {
+                TextButton(onClick = onNurture) {
+                    Text("养书")
+                }
+            }
             TextButton(onClick = onToggleSelectAll) {
                 Text(if (allSelected) "取消全选" else "全选")
             }
@@ -271,7 +296,7 @@ private fun Filters(state: BookshelfUiState, vm: BookshelfViewModel) {
     val grid = state.viewMode == ShelfViewMode.GRID
     Row(verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(ShelfFilter.ALL, ShelfFilter.READING, ShelfFilter.UNSTARTED, ShelfFilter.FINISHED).forEach { filter ->
+            listOf(ShelfFilter.ALL, ShelfFilter.READING, ShelfFilter.NURTURING, ShelfFilter.UNSTARTED, ShelfFilter.FINISHED).forEach { filter ->
                 val chosen = state.filter == filter
                 Box(Modifier.selectable(chosen) { vm.setFilter(filter) }.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                     Text(filter.label, Modifier.align(Alignment.Center), fontSize = 15.sp,
@@ -337,12 +362,73 @@ private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel, onO
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Library(state: BookshelfUiState, vm: BookshelfViewModel, details: (String) -> Unit, onOpenRecap: (String) -> Unit) {
+private fun Library(
+    state: BookshelfUiState,
+    vm: BookshelfViewModel,
+    details: (String) -> Unit,
+    onOpenRecap: (String) -> Unit,
+    onManageNurture: (ShelfCard) -> Unit,
+) {
     val grid = state.viewMode == ShelfViewMode.GRID
     LazyVerticalGrid(GridCells.Fixed(if (grid) 3 else 1), contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 20.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (state.showContinueCard) item("reading", span = { GridItemSpan(maxLineSpan) }) { ContinueReading(state, vm, onOpenRecap) }
+        if (state.filter == ShelfFilter.ALL && !state.selectionMode && !state.searchActive && state.reachedNurtureCount > 0) {
+            item("nurture-summary", span = { GridItemSpan(maxLineSpan) }) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clickable { vm.setFilter(ShelfFilter.NURTURING) },
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("${state.reachedNurtureCount} 本书已养好", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text("查看 ›", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
         if (!state.selectionMode && !state.searchActive) item("filters", span = { GridItemSpan(maxLineSpan) }) { Filters(state, vm) }
+        if (state.filter == ShelfFilter.NURTURING) {
+            item("nurture-toolbar", span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (state.items.isEmpty()) "暂无养书计划" else "共 ${state.items.size} 本在养",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = vm::refreshNurturePlans, enabled = !state.nurtureRefreshing && state.items.isNotEmpty()) {
+                        Text(if (state.nurtureRefreshing) "刷新中…" else "刷新全部")
+                    }
+                }
+            }
+            val reached = state.items.filter { state.nurturePlans[it.id]?.isReached == true }
+            val active = state.items.filter { state.nurturePlans[it.id]?.isReached != true }
+            if (reached.isNotEmpty()) {
+                item("nurture-reached-header", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("已经养好", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                items(reached, key = { "nr-${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { card ->
+                    NurtureRow(card, state.nurturePlans[card.id]!!, vm, onOpenRecap, onManageNurture)
+                }
+            }
+            if (active.isNotEmpty()) {
+                item("nurture-active-header", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("继续养着", style = MaterialTheme.typography.titleMedium)
+                }
+                items(active, key = { "na-${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { card ->
+                    NurtureRow(card, state.nurturePlans[card.id]!!, vm, onOpenRecap, onManageNurture)
+                }
+            }
+            return@LazyVerticalGrid
+        }
         if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
             TextButton(onClick = { vm.clearFilters(); vm.closeSearch() }) { Text("没有符合条件的书 · 清除筛选") }
         }
@@ -389,4 +475,67 @@ private fun Caption(card: ShelfCard, grid: Boolean) {
     val status = if (card.started && !card.finished) "$origin · ${card.chapterLabel}" else origin
     Text(meta, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun NurtureRow(
+    card: ShelfCard,
+    plan: com.lektvo.reader.domain.nurture.BookNurturePlan,
+    vm: BookshelfViewModel,
+    onOpenRecap: (String) -> Unit,
+    onManageNurture: (ShelfCard) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable { onManageNurture(card) },
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(card.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                val summary = when {
+                    plan.startLost -> "需重新定位"
+                    plan.isReached -> "已攒 ${plan.accumulatedChapters} 章"
+                    plan.targetKind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS ->
+                        "${plan.accumulatedChapters} / ${plan.targetValue} 章"
+                    else -> "已攒 ${plan.accumulatedChapters} 章"
+                }
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (plan.isReached) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            plan.lastError?.let {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "上次检查失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = { vm.refreshNurtureBook(card.id) }) {
+                        Text("重试")
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (plan.isReached) {
+                    TextButton(onClick = { onOpenRecap(card.id) }) { Text("前情回顾") }
+                    TextButton(onClick = { vm.open(card.id) }) { Text("开始阅读") }
+                }
+                TextButton(onClick = { onManageNurture(card) }) { Text("管理目标") }
+            }
+        }
+    }
 }

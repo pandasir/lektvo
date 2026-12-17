@@ -103,6 +103,7 @@ class AppContainer(val appContext: Context) {
             cache = chapterCache,
             remote = netChapters,
             engine = bookEngine,
+            nurture = serialNurture,
         )
     }
 
@@ -111,7 +112,28 @@ class AppContainer(val appContext: Context) {
     private val localSource: LocalTxtSource by lazy { LocalTxtSource(files, books) }
 
     val readingMemory by lazy {
-        com.lektvo.reader.data.ReadingMemoryRepository(database, books, localSource, chapterCache)
+        com.lektvo.reader.data.ReadingMemoryRepository(
+            db = database,
+            books = books,
+            local = localSource,
+            cache = chapterCache,
+            onRangesChanged = { bookId -> serialNurture.recalculate(bookId) },
+        )
+    }
+
+    val serialNurture by lazy {
+        com.lektvo.reader.data.SerialNurtureRepository(database, books)
+    }
+
+    val nurtureCoordinator by lazy {
+        com.lektvo.reader.data.nurture.NurtureCheckCoordinator(
+            books = books,
+            sources = sources,
+            cacheManager = cacheManager,
+            nurture = serialNurture,
+            notifier = com.lektvo.reader.data.nurture.AndroidNurtureNotifier(appContext),
+            scheduler = com.lektvo.reader.data.nurture.AndroidNurtureScheduler(appContext),
+        )
     }
 
     /** 阅读器唯一入口：本地书走文件，网络书走缓存优先（design.md D4）。 */

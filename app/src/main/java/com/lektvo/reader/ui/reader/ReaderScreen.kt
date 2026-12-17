@@ -1620,6 +1620,16 @@ private fun ReaderSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showNurture by remember { mutableStateOf(false) }
+    if (showNurture) {
+        state.book?.takeIf { it.isRemote }?.let { remoteBook ->
+            com.lektvo.reader.ui.common.NurturePlanSheet(
+                bookId = remoteBook.id,
+                bookTitle = remoteBook.title,
+                onDismiss = { showNurture = false },
+            )
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1660,6 +1670,9 @@ private fun ReaderSettingsSheet(
                     else -> Column {
                         if (onDetails != null) TextButton(onClick = onDetails) { Text("书籍详情", color = palette.accent) }
                         if (onMemory != null) TextButton(onClick = onMemory) { Text("拾遗册", color = palette.accent) }
+                        if (state.book?.isRemote == true) {
+                            TextButton(onClick = { showNurture = true }) { Text("养书计划", color = palette.accent) }
+                        }
                         FlipTab(state, palette, viewModel)
                     }
                 }

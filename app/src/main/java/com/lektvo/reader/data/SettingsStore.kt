@@ -91,6 +91,13 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    val nurtureScheduledCheck: Flow<Boolean> =
+        context.settingsDataStore.data.map { it[nurtureScheduledCheckKey] ?: false }
+
+    suspend fun setNurtureScheduledCheck(enabled: Boolean) {
+        context.settingsDataStore.edit { it[nurtureScheduledCheckKey] = enabled }
+    }
+
     private companion object {
         val fontKey = stringPreferencesKey("reader_font")
         val lightKey = stringPreferencesKey("reader_last_light")
@@ -107,6 +114,7 @@ class SettingsStore(private val context: Context) {
         val brightnessKey = floatPreferencesKey("reader_brightness")
         val keepScreenOnKey = booleanPreferencesKey("reader_keep_screen_on")
         val pageInfoKey = booleanPreferencesKey("reader_page_info")
+        val nurtureScheduledCheckKey = booleanPreferencesKey("nurture_scheduled_check")
     }
 }
 

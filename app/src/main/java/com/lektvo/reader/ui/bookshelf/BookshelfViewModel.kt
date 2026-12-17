@@ -6,6 +6,7 @@ import com.lektvo.reader.AppContainer
 import com.lektvo.reader.data.ShelfViewMode
 import com.lektvo.reader.domain.encoding.TextEncoding
 import com.lektvo.reader.domain.model.ShelfItem
+import com.lektvo.reader.domain.nurture.BookNurturePlan
 import com.lektvo.reader.domain.source.SourceKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -24,6 +25,7 @@ import kotlinx.coroutines.launch
 enum class ShelfFilter(val label: String) {
     ALL("全部"),
     READING("在读"),
+    NURTURING("养书"),
     FINISHED("已读完"),
     UNSTARTED("未读"),
 }
@@ -74,6 +76,10 @@ data class BookshelfUiState(
     val totalBooks: Int = 0,
     val reading: List<ShelfCard> = emptyList(),
     val focusedId: String? = null,
+    val nurturePlans: Map<String, BookNurturePlan> = emptyMap(),
+    val reachedNurtureCount: Int = 0,
+    val nurtureRefreshing: Boolean = false,
+    val singleSelectedRemoteBook: ShelfCard? = null,
 ) {
     val isEmpty: Boolean get() = !loading && items.isEmpty()
     val emptyBecauseFilter: Boolean get() = items.isEmpty() && (filter != ShelfFilter.ALL || query.isNotBlank())
@@ -91,11 +97,13 @@ object ShelfProjection {
         filter: ShelfFilter,
         sort: ShelfSort,
         availableSources: Set<String> = emptySet(),
+        nurturePlans: Map<String, BookNurturePlan> = emptyMap(),
     ): List<ShelfCard> {
         val filtered = items.filter { item ->
             when (filter) {
                 ShelfFilter.ALL -> true
                 ShelfFilter.READING -> item.started && !item.finished
+                ShelfFilter.NURTURING -> item.book.id in nurturePlans
                 ShelfFilter.FINISHED -> item.finished
                 ShelfFilter.UNSTARTED -> !item.started
             }
@@ -112,9 +120,13 @@ object ShelfProjection {
     }
 
     /** 各状态的数量，用于筛选胶囊上的角标。 */
-    fun counts(items: List<ShelfItem>): Map<ShelfFilter, Int> = mapOf(
+    fun counts(
+        items: List<ShelfItem>,
+        nurturePlans: Map<String, BookNurturePlan> = emptyMap(),
+    ): Map<ShelfFilter, Int> = mapOf(
         ShelfFilter.ALL to items.size,
         ShelfFilter.READING to items.count { it.started && !it.finished },
+        ShelfFilter.NURTURING to items.count { it.book.id in nurturePlans },
         ShelfFilter.FINISHED to items.count { it.finished },
         ShelfFilter.UNSTARTED to items.count { !it.started },
     )
@@ -197,6 +209,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
 
     private val selection = MutableStateFlow(Selection(false, emptySet()))
     private val confirmDeleteSelected = MutableStateFlow(false)
+    private val nurtureRefreshing = MutableStateFlow(false)
 
     private data class Selection(val active: Boolean, val ids: Set<String>)
 
@@ -233,30 +246,46 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         Core(items, current, sources)
     }
 
+    private val nurturePlans = container.serialNurture.observeActivePlans()
+        .map { list -> list.associateBy { it.bookId } }
+
     val state: StateFlow<BookshelfUiState> = combine(
         core,
         container.settings.shelfViewMode,
         searchActive,
         selection,
-    ) { loaded, viewMode, searching, selectionState ->
+        nurturePlans,
+    ) { loaded, viewMode, searching, selectionState, plans ->
         val items = loaded.items
         val current = loaded.params
+        val validSelected = selectionState.ids.filter { id -> items.any { it.book.id == id } }.toSet()
+        val singleRemote = if (selectionState.active && validSelected.size == 1) {
+            with(ShelfProjection) {
+                items.find { it.book.id == validSelected.first() && it.book.isRemote }?.toCard(loaded.sources)
+            }
+        } else {
+            null
+        }
         BookshelfUiState(
-            items = applyFilterAndSort(items, current.filter, current.sort, loaded.sources),
+            items = applyFilterAndSort(items, current.filter, current.sort, loaded.sources, plans),
             viewMode = viewMode,
             filter = current.filter,
             sort = current.sort,
             query = current.query,
             searchActive = searching,
             loading = false,
-            counts = ShelfProjection.counts(items),
+            counts = ShelfProjection.counts(items, plans),
             totalBooks = items.size,
             reading = ShelfProjection.reading(items, loaded.sources),
-            selected = selectionState.ids.filter { id -> items.any { it.book.id == id } }.toSet(),
+            selected = validSelected,
             selectionMode = selectionState.active,
+            nurturePlans = plans,
+            reachedNurtureCount = plans.values.count { it.isReached },
+            singleSelectedRemoteBook = singleRemote,
         )
     }.combine(focusedId) { state, id -> state.copy(focusedId = id) }
         .combine(confirmDeleteSelected) { state, confirm -> state.copy(confirmDeleteSelected = confirm) }
+        .combine(nurtureRefreshing) { state, refreshing -> state.copy(nurtureRefreshing = refreshing) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookshelfUiState())
 
     private fun applyFilterAndSort(
@@ -264,7 +293,35 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         filter: ShelfFilter,
         sort: ShelfSort,
         availableSources: Set<String> = emptySet(),
-    ): List<ShelfCard> = ShelfProjection.project(items, filter, sort, availableSources)
+        nurturePlans: Map<String, BookNurturePlan> = emptyMap(),
+    ): List<ShelfCard> = ShelfProjection.project(items, filter, sort, availableSources, nurturePlans)
+
+    fun refreshNurturePlans() {
+        val ids = state.value.nurturePlans.keys.toList()
+        if (ids.isEmpty() || nurtureRefreshing.value) return
+        viewModelScope.launch {
+            nurtureRefreshing.value = true
+            try {
+                ids.forEach { id ->
+                    runCatching { container.cacheManager.refreshToc(id) }
+                }
+            } finally {
+                nurtureRefreshing.value = false
+            }
+        }
+    }
+
+    fun refreshNurtureBook(bookId: String) {
+        if (nurtureRefreshing.value) return
+        viewModelScope.launch {
+            nurtureRefreshing.value = true
+            try {
+                runCatching { container.cacheManager.refreshToc(bookId) }
+            } finally {
+                nurtureRefreshing.value = false
+            }
+        }
+    }
 
     fun setViewMode(mode: ShelfViewMode) {
         viewModelScope.launch { container.settings.setShelfViewMode(mode) }
@@ -336,6 +393,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
 
     private suspend fun removeBooks(ids: List<String>) {
         ids.forEach { id ->
+            container.nurtureCoordinator.onBookDeleted(id)
             container.contentSource.forgetBook(id)
             container.covers.evict(id)
             repository.delete(id)

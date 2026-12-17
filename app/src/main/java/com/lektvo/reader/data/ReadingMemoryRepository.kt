@@ -20,6 +20,7 @@ class ReadingMemoryRepository(
     private val books: BookRepository,
     private val local: LocalTxtSource,
     private val cache: ChapterCache,
+    private val onRangesChanged: (suspend (String) -> Unit)? = null,
 ) {
     private val dao = db.readingMemoryDao()
     private val sessions = db.readingSessionDao()
@@ -102,6 +103,7 @@ class ReadingMemoryRepository(
             val actual = db.chapterDao().find(chapter.bookId, chapter.ordinal)?.toDomain()
             if (actual?.memoryKey() == chapter.memoryKey()) merge(chapter, fingerprint, range, manual = false)
         }
+        onRangesChanged?.invoke(chapter.bookId)
     }
 
     suspend fun recordReading(checkpoint: ReadingCheckpoint) = db.withTransaction {
@@ -127,6 +129,7 @@ class ReadingMemoryRepository(
             maxOf(previous?.endedAt ?: 0, checkpoint.endedAt), checkpoint.step, checkpoint.durationMs))
         if (newStep) sessions.saveChapter(ReadingSessionChapterEntity(checkpoint.sessionId, key, fingerprint,
             range.start, range.end, checkpoint.step))
+        if (newStep) onRangesChanged?.invoke(chapter.bookId)
     }
 
     private suspend fun merge(chapter: Chapter, fingerprint: String, range: TextRange, manual: Boolean, readingRound: Int = round) {
@@ -154,10 +157,14 @@ class ReadingMemoryRepository(
                 }
             }
         }
+        if (count > 0) onRangesChanged?.invoke(bookId)
         count
     }
 
-    suspend fun withdraw(bookId: String) = dao.clearManual(bookId, round)
+    suspend fun withdraw(bookId: String) {
+        dao.clearManual(bookId, round)
+        onRangesChanged?.invoke(bookId)
+    }
 
     private fun validRanges(rows: List<ReadRangeEntity>, fingerprint: String, length: Int) =
         rows.asSequence().filter { it.fingerprint == fingerprint && it.endExclusive <= length }

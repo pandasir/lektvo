@@ -55,6 +55,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var action by rememberSaveable { mutableStateOf<Action?>(null) }
+    var showNurture by remember { mutableStateOf(false) }
     var passage by remember(id) { mutableStateOf<ReadingMemoryRepository.Passage?>(null) }
     var tint by remember { mutableStateOf(Sage40) }
     val colors = MaterialTheme.colorScheme
@@ -106,6 +107,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                     Text("拾遗册")
                 }
                 if (card.started) TextButton(onClick = onRecap, modifier = Modifier.fillMaxWidth()) { Text("前情回顾") }
+                if (card.isRemote) TextButton(onClick = { showNurture = true }, modifier = Modifier.fillMaxWidth()) { Text("养书计划") }
                 Row(Modifier.fillMaxWidth().clickable { action = Action.TOC }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.List, null, tint = colors.primary)
                     Text("目录", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
@@ -116,6 +118,15 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                 else Text("${card.sourceFileName} · ${card.encoding.displayName}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+    if (showNurture) {
+        NurturePlanSheet(
+            bookId = id,
+            bookTitle = card.title,
+            onDismiss = { showNurture = false },
+            onRead = { onRead(null) },
+            onRecap = onRecap,
+        )
     }
     val dismiss = { action = null }
     when (action) {

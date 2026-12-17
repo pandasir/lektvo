@@ -1,11 +1,16 @@
 package com.lektvo.reader.data.source
 
 import com.lektvo.reader.data.BookRepository
+import com.lektvo.reader.data.SerialNurtureRepository
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.source.ChapterLocator
 import com.lektvo.reader.domain.source.SourceChapter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 data class BulkCacheResult(
     val total: Int,
@@ -37,7 +42,9 @@ class BookCacheManager(
     private val cache: ChapterCache,
     private val remote: RemoteChapterSource,
     private val engine: BookSourceEngine,
+    private val nurture: SerialNurtureRepository? = null,
 ) {
+    private val refreshLocks = ConcurrentHashMap<String, Mutex>()
 
     /** 缓存全本：跳过已缓存，可随时取消；取消后已缓存的章节保留。 */
     suspend fun cacheAll(
@@ -103,57 +110,68 @@ class BookCacheManager(
      * 更新目录：新增章追加、消失章移除，已缓存内容与阅读位置按地址保住。
      */
     suspend fun refreshToc(bookId: String): TocUpdate {
-        val book = books.find(bookId) ?: throw SourceFailure.MissingRule("书籍记录")
-        val sourceId = book.sourceId ?: throw SourceFailure.MissingRule("书源绑定")
-        val source = sources.bookSource(sourceId) ?: throw SourceFailure.MissingRule("书源（可能已被删除）")
-        val bookUrl = book.sourceBookUrl ?: throw SourceFailure.MissingRule("书页地址")
+        val lock = refreshLocks.computeIfAbsent(bookId) { Mutex() }
+        return lock.withLock {
+            try {
+                val book = books.find(bookId) ?: throw SourceFailure.MissingRule("书籍记录")
+                val sourceId = book.sourceId ?: throw SourceFailure.MissingRule("书源绑定")
+                val source = sources.bookSource(sourceId) ?: throw SourceFailure.MissingRule("书源（可能已被删除）")
+                val bookUrl = book.sourceBookUrl ?: throw SourceFailure.MissingRule("书页地址")
 
-        val oldChapters = books.chapters(bookId)
-        val oldByUrl = oldChapters.associateBy { it.remoteUrl }
-        val progress = books.progress(bookId)
+                val oldChapters = books.chapters(bookId)
+                val oldByUrl = oldChapters.associateBy { it.remoteUrl }
+                val progress = books.progress(bookId)
 
-        val tocResult = engine.toc(source, bookUrl)
-        val fetched: List<SourceChapter> = tocResult.chapters
-        if (book.coverUrl.isNullOrBlank() && !tocResult.coverUrl.isNullOrBlank()) {
-            books.updateCoverUrl(bookId, tocResult.coverUrl)
+                val tocResult = engine.toc(source, bookUrl)
+                val fetched: List<SourceChapter> = tocResult.chapters
+                if (book.coverUrl.isNullOrBlank() && !tocResult.coverUrl.isNullOrBlank()) {
+                    books.updateCoverUrl(bookId, tocResult.coverUrl)
+                }
+                val newChapters = fetched.mapIndexed { index, item ->
+                    val previous = oldByUrl[item.url]
+                    Chapter(
+                        bookId = bookId,
+                        ordinal = index,
+                        title = item.title,
+                        byteStart = -1,
+                        byteLength = -1,
+                        // 已知字数随地址保留，用于进度估算与分页
+                        charCount = previous?.charCount ?: 0,
+                        remoteUrl = item.url,
+                    )
+                }
+                if (newChapters.isEmpty()) throw SourceFailure.NoMatch("目录列表")
+
+                val newUrls = newChapters.mapNotNull { it.remoteUrl }.toSet()
+                val removed = oldChapters.count { it.remoteUrl != null && it.remoteUrl !in newUrls }
+                val added = newChapters.count { it.remoteUrl != null && it.remoteUrl !in oldByUrl.keys }
+
+                val cachedCount = newChapters.count { it.remoteUrl != null && cache.exists(bookId, it.remoteUrl) }
+                books.applyToc(
+                    bookId = bookId,
+                    chapters = newChapters,
+                    cachedChapters = cachedCount,
+                    characterHint = progress?.let { it.chapterUrl to it.charOffset },
+                )
+                nurture?.recordTocCheckSuccess(bookId, oldChapters, newChapters)
+
+                val located = progress?.let {
+                    ChapterLocator.locate(newChapters, it.chapterUrl, it.chapterOrdinal)
+                } ?: 0
+
+                TocUpdate(
+                    added = added,
+                    removed = removed,
+                    keptPosition = located,
+                    total = newChapters.size,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                nurture?.recordTocCheckFailure(bookId, e.message ?: "刷新失败")
+                throw e
+            }
         }
-        val newChapters = fetched.mapIndexed { index, item ->
-            val previous = oldByUrl[item.url]
-            Chapter(
-                bookId = bookId,
-                ordinal = index,
-                title = item.title,
-                byteStart = -1,
-                byteLength = -1,
-                // 已知字数随地址保留，用于进度估算与分页
-                charCount = previous?.charCount ?: 0,
-                remoteUrl = item.url,
-            )
-        }
-        if (newChapters.isEmpty()) throw SourceFailure.NoMatch("目录列表")
-
-        val newUrls = newChapters.mapNotNull { it.remoteUrl }.toSet()
-        val removed = oldChapters.count { it.remoteUrl != null && it.remoteUrl !in newUrls }
-        val added = newChapters.count { it.remoteUrl != null && it.remoteUrl !in oldByUrl.keys }
-
-        val cachedCount = newChapters.count { it.remoteUrl != null && cache.exists(bookId, it.remoteUrl) }
-        books.applyToc(
-            bookId = bookId,
-            chapters = newChapters,
-            cachedChapters = cachedCount,
-            characterHint = progress?.let { it.chapterUrl to it.charOffset },
-        )
-
-        val located = progress?.let {
-            ChapterLocator.locate(newChapters, it.chapterUrl, it.chapterOrdinal)
-        } ?: 0
-
-        return TocUpdate(
-            added = added,
-            removed = removed,
-            keptPosition = located,
-            total = newChapters.size,
-        )
     }
 
     suspend fun clearBook(bookId: String) = books.clearChapterCache(bookId)

@@ -237,6 +237,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                         PreviewRoute(hit.sourceId, hit.book.bookUrl, hit.book.name, hit.book.author, hit.book.coverUrl, hit.book.intro),
                     ) { launchSingleTop = true }
                 },
+                onOpenSubscriptions = { navController.navigate(Routes.SUBSCRIPTIONS) },
             )
         }
         composable<PreviewRoute> { entry ->
@@ -388,6 +389,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
             val restoreMemoryPosition by entry.savedStateHandle.getStateFlow("restoreMemoryPosition", false).collectAsStateWithLifecycle()
             ReaderScreen(
                 onDetails = { navController.navigate("details/$bookId") },
+                onRecap = { navController.navigate(Routes.recap(bookId)) },
                 onOpenKeepsake = { round -> navController.navigate(Routes.keepsake(bookId, round)) },
                 selectedChapter = jump,
                 onConsumed = { entry.savedStateHandle.set<Int?>("jump", null) },

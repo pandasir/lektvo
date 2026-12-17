@@ -40,11 +40,33 @@ class AppContainer(val appContext: Context) {
         Room.databaseBuilder(appContext, LektvoDatabase::class.java, LektvoDatabase.NAME).build()
     }
 
-    val books: BookRepository by lazy { BookRepository(database, files) }
+    private var assistantRef: com.lektvo.reader.data.ReadingAssistantRepository? = null
+
+    val books: BookRepository by lazy {
+        BookRepository(database, files, onBeforeDelete = { bookId -> assistantRef?.onBookDeleted(bookId) })
+    }
 
     val importer: TxtImporter by lazy { TxtImporter(files, books) }
 
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
+
+    val assistantSecrets: com.lektvo.reader.data.assistant.AssistantSecretStore by lazy {
+        com.lektvo.reader.data.assistant.AndroidKeystoreSecretStore(appContext)
+    }
+
+    val assistantLogger: com.lektvo.reader.data.assistant.AssistantSafeLogger by lazy {
+        com.lektvo.reader.data.assistant.AssistantSafeLogger()
+    }
+
+    val assistantClient: com.lektvo.reader.data.assistant.AssistantClient by lazy {
+        com.lektvo.reader.data.assistant.CompositeAssistantClient(
+            onDevice = com.lektvo.reader.data.assistant.OnDeviceAssistantClient(),
+            remote = com.lektvo.reader.data.assistant.OpenAiCompatibleAssistantClient(
+                baseClient = fetcher.client,
+                logger = assistantLogger,
+            ),
+        )
+    }
 
 
     // ---------------------------------------------------------------- 书源
@@ -125,7 +147,10 @@ class AppContainer(val appContext: Context) {
             books = books,
             local = localSource,
             cache = chapterCache,
-            onRangesChanged = { bookId -> serialNurture.recalculate(bookId) },
+            onRangesChanged = { bookId ->
+                serialNurture.recalculate(bookId)
+                assistantRef?.invalidateStale(bookId)
+            },
             onReunion = { bookId, round, record, chapterTitle, occurredAt ->
                 readingKeepsake.onReunion(bookId, round, record.id, record.keywords, chapterTitle, occurredAt)
             },
@@ -133,6 +158,17 @@ class AppContainer(val appContext: Context) {
                 readingKeepsake.onSessionRecorded(bookId, round, chapterTitle, occurredAt, previousEndedAt)
             },
         )
+    }
+
+    val readingAssistant: com.lektvo.reader.data.ReadingAssistantRepository by lazy {
+        com.lektvo.reader.data.ReadingAssistantRepository(
+            db = database,
+            books = books,
+            memory = readingMemory,
+            settings = settings,
+            secrets = assistantSecrets,
+            client = assistantClient,
+        ).also { assistantRef = it }
     }
 
     val serialNurture by lazy {

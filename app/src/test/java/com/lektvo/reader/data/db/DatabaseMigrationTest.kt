@@ -314,6 +314,117 @@ class DatabaseMigrationTest {
         assertTrue(room.readingKeepsakeDao().listAllKeepsakes().isEmpty())
     }
 
+    @Test
+    fun upgradeV8ToV9SupportsChapterSummariesAndCascadeDelete() = runTest {
+        val file = context.getDatabasePath(dbName)
+        file.parentFile?.mkdirs()
+        file.delete()
+        val schema = File("schemas/com.lektvo.reader.data.db.LektvoDatabase/8.json")
+        val tables = org.json.JSONObject(schema.readText()).getJSONObject("database").getJSONArray("entities")
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            for (index in 0 until tables.length()) {
+                val table = tables.getJSONObject(index)
+                val name = table.getString("tableName")
+                fun create(sql: String) = db.execSQL(sql.replace("\${TABLE_NAME}", name))
+                create(table.getString("createSql"))
+                val indices = table.optJSONArray("indices") ?: continue
+                for (i in 0 until indices.length()) create(indices.getJSONObject(i).getString("createSql"))
+            }
+            db.execSQL("INSERT INTO book VALUES ('b8','旧书','作者','','UTF8',1000,1,100,200,'s','u',1,NULL,NULL,NULL,NULL,1,NULL,0)")
+            db.execSQL("INSERT INTO chapter VALUES ('b8',0,'第一章',-1,-1,500,'u1')")
+            db.execSQL("INSERT INTO reading_progress VALUES ('b8',0,120,120,300,'u1')")
+            db.version = 8
+        }
+
+        val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+        opened = room
+        assertEquals(120, room.progressDao().find("b8")?.charOffset)
+        assertTrue(room.readingAssistantDao().listByBook("b8", 1).isEmpty())
+
+        room.readingAssistantDao().upsert(
+            ChapterSummaryEntity(
+                bookId = "b8",
+                round = 1,
+                chapterKey = "url:u1",
+                chapterTitle = "第一章",
+                chapterOrdinal = 0,
+                fingerprint = "fp1",
+                rangeSignature = "0:120",
+                configSignature = "ON_DEVICE|||v1",
+                summary = "少年启程。",
+                payloadJson = "{}",
+                updatedAt = 500L,
+            ),
+        )
+        assertEquals(1, room.readingAssistantDao().listByBook("b8", 1).size)
+
+        room.bookDao().delete("b8")
+        assertTrue(room.readingAssistantDao().listByBook("b8", 1).isEmpty())
+    }
+
+    @Test
+    fun directAndStepwiseUpgradesFromEveryHistoricalVersionReachV9Cleanly() = runTest {
+        // 复查从 v1..v8 每一个历史版本直升 v9，确保所有自动迁移路径均可无损打开且新表可用
+        for (fromVersion in 1..8) {
+            val file = context.getDatabasePath(dbName)
+            file.parentFile?.mkdirs()
+            file.delete()
+            val schema = File("schemas/com.lektvo.reader.data.db.LektvoDatabase/$fromVersion.json")
+            assertTrue("Missing schema $fromVersion.json", schema.exists())
+            val tables = org.json.JSONObject(schema.readText()).getJSONObject("database").getJSONArray("entities")
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+                for (index in 0 until tables.length()) {
+                    val table = tables.getJSONObject(index)
+                    val name = table.getString("tableName")
+                    fun create(sql: String) = db.execSQL(sql.replace("\${TABLE_NAME}", name))
+                    create(table.getString("createSql"))
+                    val indices = table.optJSONArray("indices") ?: continue
+                    for (i in 0 until indices.length()) create(indices.getJSONObject(i).getString("createSql"))
+                }
+                db.version = fromVersion
+            }
+
+            val room = Room.databaseBuilder(context, LektvoDatabase::class.java, dbName).build()
+            try {
+                assertEquals(0, room.bookDao().count())
+                assertTrue(room.readingAssistantDao().listByBook("missing", 1).isEmpty())
+                // 验证写入与读取 chapter_summary 表正常
+                room.bookDao().insert(
+                    BookEntity(
+                        id = "b-$fromVersion",
+                        title = "版本$fromVersion",
+                        author = null,
+                        sourceFileName = "a.txt",
+                        encoding = "UTF8",
+                        totalChars = 100,
+                        chapterCount = 1,
+                        createdAt = 1L,
+                        lastOpenedAt = null,
+                    ),
+                )
+                room.readingAssistantDao().upsert(
+                    ChapterSummaryEntity(
+                        bookId = "b-$fromVersion",
+                        round = 1,
+                        chapterKey = "txt:0",
+                        chapterTitle = "第一章",
+                        chapterOrdinal = 0,
+                        fingerprint = "fp",
+                        rangeSignature = "0:100",
+                        configSignature = "ON_DEVICE|||v1",
+                        summary = "测试摘要",
+                        payloadJson = "{}",
+                        updatedAt = 10L,
+                    ),
+                )
+                assertEquals(1, room.readingAssistantDao().listByBook("b-$fromVersion", 1).size)
+            } finally {
+                room.close()
+                file.delete()
+            }
+        }
+    }
+
     /** 按 v1 的实际结构造一个旧库，模拟已安装用户升级。 */
     private fun seedV1() {
         val file: File = context.getDatabasePath(dbName)

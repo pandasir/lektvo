@@ -8,7 +8,13 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,79 +84,162 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
             Text(if (card.started) "继续阅读" else "开始阅读", fontSize = 16.sp)
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
-            Box(Modifier.fillMaxWidth()) {
-                PaperScene(true, tint, Modifier.matchParentSize())
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "管理书籍") }
-                        DropdownMenu(menu, { menu = false }) {
-                            Action.entries.filter { it != Action.TOC }.forEach { item ->
-                                DropdownMenuItem({ Text(item.label) }, { menu = false; action = item })
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth()) {
+                    PaperScene(true, tint, Modifier.matchParentSize())
+                    JacketImage(card, Modifier.align(Alignment.Center).statusBarsPadding().padding(top = 52.dp, bottom = 36.dp)
+                        .size(140.dp, 204.dp)) { tint = it }
+                }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(card.title, style = MaterialTheme.typography.headlineMedium)
+                    card.author?.let { Text("$it  著", color = colors.onSurfaceVariant) }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.SpaceEvenly) {
+                        Stat("${card.chapterCount} 章", "全书目录")
+                        if (card.totalChars > 0) Stat("约 ${formatCharCount(card.totalChars)} 字", "篇幅")
+                        Stat(if (card.isRemote) "网络" else "本地 TXT", "来源")
+                    }
+                    HorizontalDivider()
+                    card.intro?.takeIf { it.isNotBlank() }?.let {
+                        Text("简介", Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge)
+                        Text(it, Modifier.fillMaxWidth(), lineHeight = 27.sp)
+                        HorizontalDivider()
+                    }
+                    // 目录与当前阅读进度放在首屏核心位置
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            DetailActionRow(
+                                icon = Icons.AutoMirrored.Outlined.List,
+                                title = "目录",
+                                trailing = "共 ${card.chapterCount} 章",
+                                onClick = { action = Action.TOC },
+                            )
+                            if (card.started) {
+                                Text(
+                                    "读至  ${chapters.getOrNull(card.ordinal)?.title ?: card.chapterLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.primary,
+                                    modifier = Modifier.fillMaxWidth().padding(start = 48.dp, end = 16.dp, bottom = 12.dp),
+                                )
+                            }
+                            if (card.isRemote) {
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                                DetailActionRow(
+                                    icon = Icons.Outlined.AutoStories,
+                                    title = "缓存与目录",
+                                    trailing = card.cacheState.label,
+                                    onClick = onCache,
+                                )
                             }
                         }
                     }
-                }
-                JacketImage(card, Modifier.align(Alignment.Center).statusBarsPadding().padding(top = 52.dp, bottom = 36.dp)
-                    .size(140.dp, 204.dp)) { tint = it }
-            }
-            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(card.title, style = MaterialTheme.typography.headlineMedium)
-                card.author?.let { Text("$it  著", color = colors.onSurfaceVariant) }
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.SpaceEvenly) {
-                    Stat("${card.chapterCount} 章", "全书目录")
-                    if (card.totalChars > 0) Stat("约 ${formatCharCount(card.totalChars)}字", "篇幅")
-                    Stat(if (card.isRemote) "网络" else "本地 TXT", "来源")
-                }
-                HorizontalDivider()
-                card.intro?.takeIf { it.isNotBlank() }?.let {
-                    Text("简介", Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge)
-                    Text(it, Modifier.fillMaxWidth(), lineHeight = 27.sp)
-                    HorizontalDivider()
-                }
-                TextButton(onClick = { action = Action.MEMORY }, modifier = Modifier.fillMaxWidth()) {
-                    Text("拾遗册")
-                }
-                if (card.started) TextButton(onClick = onRecap, modifier = Modifier.fillMaxWidth()) { Text("前情回顾") }
-                if (card.isRemote) TextButton(onClick = { showNurture = true }, modifier = Modifier.fillMaxWidth()) { Text("养书计划") }
-                TextButton(onClick = { action = Action.SEAL }, modifier = Modifier.fillMaxWidth()) {
-                    val sealSummary = when {
-                        card.hideCoverSeal -> "已隐藏封面印记"
-                        card.coverSeal != null -> "当前印记：${card.coverSeal.label}"
-                        else -> "未印"
-                    }
-                    Text("藏书印 · $sealSummary")
-                }
-                if (keepsakes.isNotEmpty()) {
-                    TextButton(
-                        onClick = { onOpenKeepsake(keepsakes.first().round) },
+                    // 阅读记忆与养书功能卡片组
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("完本书笺（共 ${keepsakes.size} 轮）")
-                    }
-                } else if (card.started) {
-                    TextButton(
-                        onClick = {
-                            scope.launch {
-                                val created = app.readingKeepsake.confirmFinished(id)
-                                if (created != null) onOpenKeepsake(created.round)
+                        Column(Modifier.fillMaxWidth()) {
+                            DetailActionRow(
+                                icon = Icons.Outlined.BookmarkBorder,
+                                title = "拾遗册",
+                                trailing = "留意与眉批",
+                                onClick = { action = Action.MEMORY },
+                            )
+                            if (card.started) {
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                                DetailActionRow(
+                                    icon = Icons.Outlined.History,
+                                    title = "前情回顾",
+                                    onClick = onRecap,
+                                )
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("确认本轮读毕并留存书笺")
+                            if (card.isRemote) {
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                                DetailActionRow(
+                                    icon = Icons.Outlined.Schedule,
+                                    title = "养书计划",
+                                    onClick = { showNurture = true },
+                                )
+                            }
+                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                            val sealSummary = when {
+                                card.hideCoverSeal -> "已隐藏"
+                                card.coverSeal != null -> card.coverSeal.label
+                                else -> "未印"
+                            }
+                            DetailActionRow(
+                                icon = Icons.Outlined.Verified,
+                                title = "藏书印",
+                                trailing = sealSummary,
+                                onClick = { action = Action.SEAL },
+                            )
+                            if (keepsakes.isNotEmpty()) {
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                                DetailActionRow(
+                                    icon = Icons.Outlined.WorkspacePremium,
+                                    title = "完本书笺",
+                                    trailing = "共 ${keepsakes.size} 轮",
+                                    onClick = { onOpenKeepsake(keepsakes.first().round) },
+                                )
+                            } else if (card.started && (card.finished || card.percent >= 0.9f)) {
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                                DetailActionRow(
+                                    icon = Icons.Outlined.WorkspacePremium,
+                                    title = "确认本轮读毕并留存书笺",
+                                    onClick = {
+                                        scope.launch {
+                                            val created = app.readingKeepsake.confirmFinished(id)
+                                            if (created != null) onOpenKeepsake(created.round)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (!card.isRemote) {
+                        Text("${card.sourceFileName} · ${card.encoding.displayName}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Row(Modifier.fillMaxWidth().clickable { action = Action.TOC }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.AutoMirrored.Outlined.List, null, tint = colors.primary)
-                    Text("目录", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
-                    Text("共 ${card.chapterCount} 章  ›", color = colors.onSurfaceVariant)
+            }
+            // 顶部返回与更多按钮固定悬浮，滚动不丢失
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), Arrangement.SpaceBetween) {
+                CircleIconButton(
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = "返回",
+                    onClick = onBack,
+                    container = colors.surface.copy(alpha = 0.72f),
+                )
+                Box {
+                    CircleIconButton(
+                        icon = Icons.Outlined.MoreHoriz,
+                        contentDescription = "管理书籍",
+                        onClick = { menu = true },
+                        container = colors.surface.copy(alpha = 0.72f),
+                    )
+                    DropdownMenu(menu, { menu = false }) {
+                        Action.entries.filter { it != Action.TOC }.forEach { item ->
+                            DropdownMenuItem({ Text(item.label) }, { menu = false; action = item })
+                        }
+                        if (card.started && keepsakes.isEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("确认本轮读毕并留存书笺") },
+                                onClick = {
+                                    menu = false
+                                    scope.launch {
+                                        val created = app.readingKeepsake.confirmFinished(id)
+                                        if (created != null) onOpenKeepsake(created.round)
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
-                if (card.started) Text("读至    ${chapters.getOrNull(card.ordinal)?.title ?: card.chapterLabel}", Modifier.fillMaxWidth(), color = colors.primary)
-                if (card.isRemote) TextButton(onClick = onCache) { Text("${card.cacheState.label} · 更新目录与管理缓存") }
-                else Text("${card.sourceFileName} · ${card.encoding.displayName}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -286,6 +375,7 @@ private fun SealPickerSheet(
                     selected = card.manualSeal == value,
                     onClick = { onSelectManual(value) },
                     label = { Text(label) },
+                    colors = lektvoFilterChipColors(),
                 )
             }
         }
@@ -308,6 +398,39 @@ private fun SealPickerSheet(
             )
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun DetailActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    trailing: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
+        )
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
+        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
     }
 }
 

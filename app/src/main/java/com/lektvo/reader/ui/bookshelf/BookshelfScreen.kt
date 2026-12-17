@@ -295,15 +295,33 @@ private fun Filters(state: BookshelfUiState, vm: BookshelfViewModel) {
     var sorting by remember { mutableStateOf(false) }
     val grid = state.viewMode == ShelfViewMode.GRID
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             listOf(ShelfFilter.ALL, ShelfFilter.READING, ShelfFilter.NURTURING, ShelfFilter.UNSTARTED, ShelfFilter.FINISHED).forEach { filter ->
                 val chosen = state.filter == filter
-                Box(Modifier.selectable(chosen) { vm.setFilter(filter) }.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                    Text(filter.label, Modifier.align(Alignment.Center), fontSize = 15.sp,
+                Box(
+                    Modifier
+                        .selectable(chosen) { vm.setFilter(filter) }
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 6.dp),
+                ) {
+                    Text(
+                        filter.label,
+                        Modifier.align(Alignment.Center),
+                        fontSize = 14.sp,
+                        maxLines = 1,
                         fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal,
-                        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (chosen) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp)
-                        .size(21.dp, 3.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)))
+                        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (chosen) Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                            .size(18.dp, 3.dp)
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)),
+                    )
                 }
             }
         }
@@ -348,12 +366,34 @@ private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel, onO
                     Text(card.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     card.author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1) }
                     Text(chapter, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Button(onClick = { vm.open(card.id) }, shape = MaterialTheme.shapes.small,
-                        contentPadding = PaddingValues(horizontal = 14.dp)) {
-                        Text("继续阅读")
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(start = 8.dp).size(16.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = { vm.open(card.id) },
+                            shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text("继续阅读", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(start = 4.dp).size(14.dp))
+                        }
+                        Surface(
+                            onClick = { onOpenRecap(card.id) },
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        ) {
+                            Text(
+                                "前情回顾",
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                            )
+                        }
                     }
-                    TextButton(onClick = { onOpenRecap(card.id) }) { Text("前情回顾") }
                 }
             }
         }
@@ -406,6 +446,27 @@ private fun Library(
                     )
                     TextButton(onClick = vm::refreshNurturePlans, enabled = !state.nurtureRefreshing && state.items.isNotEmpty()) {
                         Text(if (state.nurtureRefreshing) "刷新中…" else "刷新全部")
+                    }
+                }
+            }
+            if (state.items.isEmpty()) {
+                item("nurture-empty", span = { GridItemSpan(maxLineSpan) }) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("还没有正在养的书", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "在网络连载书的「书籍详情」或阅读器「更多」里设置养书目标，攒够章数后再一口气续读。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

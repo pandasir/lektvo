@@ -1,42 +1,46 @@
 package com.lektvo.reader.ui.settings
 
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material3.AlertDialog
-import com.lektvo.reader.R
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lektvo.reader.R
 import com.lektvo.reader.data.AppearanceMode
+import com.lektvo.reader.domain.assistant.AssistantProviderKind
 import com.lektvo.reader.ui.common.SegmentedPills
 import com.lektvo.reader.ui.common.containerViewModel
 import com.lektvo.reader.ui.common.theme.Spacing
@@ -51,13 +55,54 @@ fun SettingsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     var licenseOpen by remember { mutableStateOf(false) }
+    var confirmAssistantOpen by remember { mutableStateOf(false) }
+    var endpointDraft by remember { mutableStateOf(state.assistantConfig.endpoint) }
+    var modelDraft by remember { mutableStateOf(state.assistantConfig.modelName) }
+    var apiKeyDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.assistantConfig.endpoint, state.assistantConfig.modelName) {
+        endpointDraft = state.assistantConfig.endpoint
+        modelDraft = state.assistantConfig.modelName
+    }
+
     if (licenseOpen) {
         val resources = LocalContext.current.resources
         val license = remember { resources.openRawResource(R.raw.source_han_serif_license).bufferedReader().use { it.readText() } }
-        AlertDialog(onDismissRequest = { licenseOpen = false }, title = { Text("思源宋体许可") },
+        AlertDialog(
+            onDismissRequest = { licenseOpen = false },
+            title = { Text("思源宋体许可") },
             text = { Text(license, Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { licenseOpen = false }) { Text("关闭") } })
+            confirmButton = { TextButton(onClick = { licenseOpen = false }) { Text("关闭") } },
+        )
     }
+
+    if (confirmAssistantOpen) {
+        val disclosure = state.assistantConfig.disclosure()
+        AlertDialog(
+            onDismissRequest = { confirmAssistantOpen = false },
+            title = { Text("确认启用书童") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    Text("处理位置：${disclosure.location}")
+                    Text("接收方：${disclosure.recipient}")
+                    Text("发送范围：${disclosure.sendScope}")
+                    Text("绝不发送：${disclosure.excludedScope}")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmAssistantOpen = false
+                        viewModel.confirmAndEnableAssistant()
+                    },
+                ) { Text("确认启用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAssistantOpen = false }) { Text("暂不启用") }
+            },
+        )
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.background,
@@ -106,6 +151,124 @@ fun SettingsScreen(
                     Text("管理")
                 }
             }
+
+            SettingsGroup(title = "书童（可选）") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("启用书童", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = if (state.assistantConfig.isReadyForRequests()) "已启用，仅使用已读正文片段" else "默认关闭，关闭时仍可离线回顾",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.assistantConfig.isReadyForRequests(),
+                        onCheckedChange = { wantEnable ->
+                            if (wantEnable) {
+                                confirmAssistantOpen = true
+                            } else {
+                                viewModel.disableAssistant()
+                            }
+                        },
+                    )
+                }
+                if (state.assistantConfig.isReadyForRequests()) {
+                    Spacer(Modifier.height(Spacing.md))
+                    SegmentedPills(
+                        options = AssistantProviderKind.entries,
+                        selected = state.assistantConfig.providerKind,
+                        onSelect = viewModel::setAssistantProvider,
+                        label = { it.label },
+                        fillWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(Spacing.sm))
+                    val disclosure = state.assistantConfig.disclosure()
+                    Text(
+                        text = "${disclosure.location} · 接收方：${disclosure.recipient}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.assistantConfig.providerKind != AssistantProviderKind.ON_DEVICE) {
+                        Spacer(Modifier.height(Spacing.md))
+                        OutlinedTextField(
+                            value = endpointDraft,
+                            onValueChange = { endpointDraft = it },
+                            label = { Text("接口地址（OpenAI 兼容）") },
+                            placeholder = {
+                                Text(
+                                    if (state.assistantConfig.providerKind == AssistantProviderKind.LAN) {
+                                        "http://192.168.1.10:11434/v1"
+                                    } else {
+                                        "https://api.example.com/v1"
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
+                        OutlinedTextField(
+                            value = modelDraft,
+                            onValueChange = { modelDraft = it },
+                            label = { Text("模型名称") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            OutlinedButton(onClick = { viewModel.saveAssistantEndpoint(endpointDraft, modelDraft) }) {
+                                Text("保存地址")
+                            }
+                        }
+                        Spacer(Modifier.height(Spacing.sm))
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            label = { Text(if (state.assistantHasApiKey) "API 密钥（已安全保存，留空不改）" else "API 密钥（可选）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.saveAssistantApiKey(apiKeyDraft)
+                                    apiKeyDraft = ""
+                                },
+                            ) { Text("保存密钥") }
+                            if (state.assistantHasApiKey) {
+                                TextButton(onClick = { viewModel.saveAssistantApiKey("") }) { Text("清除密钥") }
+                            }
+                        }
+                    }
+                    state.assistantStatusMessage?.let { msg ->
+                        Spacer(Modifier.height(Spacing.sm))
+                        Text(msg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.height(Spacing.sm))
+                    OutlinedButton(
+                        onClick = viewModel::testAssistantConnection,
+                        enabled = !state.assistantTesting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (state.assistantTesting) "正在检测…" else "检测服务可用性")
+                    }
+                    Spacer(Modifier.height(Spacing.sm))
+                    TextButton(
+                        onClick = viewModel::disableAndClearAssistantRecords,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("停用并清理全部书童记录")
+                    }
+                }
+            }
+
             SettingsGroup(title = "书库") {
                 InfoRow("书籍", "${state.bookCount} 本")
                 InfoRow("占用空间", formatBytes(state.storageBytes))
@@ -117,7 +280,7 @@ fun SettingsScreen(
                 InfoRow("版本", state.versionName.ifBlank { "—" })
                 Spacer(Modifier.height(Spacing.sm))
                 Text(
-                    text = "默认纯本地：不联网、不申请多余权限，导入的副本保存在应用私有目录，卸载即删除。\n只有你导入书源并启用后，应用才会访问对应站点。",
+                    text = "默认纯本地：不联网、不申请多余权限，导入的副本保存在应用私有目录，卸载即删除。\n只有你导入书源或主动确认启用书童后，应用才会访问对应服务。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -9,12 +9,12 @@ class PaperNavigationTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test fun tabsAndReturn() {
-        for (name in listOf("订阅", "设置", "设置", "搜书", "书架")) {
+        for (name in listOf("拾遗", "我的", "我的", "搜书", "书架")) {
             ui.onAllNodesWithText(name).onLast().performClick()
             ui.waitForIdle()
             ui.onAllNodesWithText(name).onLast().assertIsSelected()
         }
-        ui.onAllNodesWithText("订阅").onLast().performClick()
+        ui.onAllNodesWithText("拾遗").onLast().performClick()
         ui.waitForIdle()
         ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.onAllNodesWithText("书架").onLast().assertIsSelected()

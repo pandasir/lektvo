@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -20,20 +21,39 @@ import com.lektvo.reader.data.db.TextAnchor
 import com.lektvo.reader.data.keywordList
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.memory.memoryKey
+import com.lektvo.reader.ui.common.lektvoFilterChipColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun MemoryDialog(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun MemoryDialog(
+    title: String,
+    close: () -> Unit,
+    expandHeight: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(12.dp).widthIn(max = 620.dp).fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxHeight(.85f).imePadding().padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .then(if (expandHeight) Modifier.fillMaxHeight(0.78f) else Modifier.heightIn(max = 640.dp)),
+            shape = MaterialTheme.shapes.extraLarge,
+            tonalElevation = 2.dp,
+        ) {
+            Column(Modifier.imePadding().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = close) { Text("关闭") }
                 }
+                Spacer(Modifier.height(8.dp))
                 content()
             }
         }
@@ -54,47 +74,89 @@ internal fun MemoryEditor(initial: ReadingMemoryEntity, close: () -> Unit, save:
     val clue = initial.kind == "clue"
     val terms = keywords.split('、', '，', ',', '\n').map(String::trim).filter(String::isNotEmpty).distinct()
     val chapterInterval = interval.toIntOrNull()?.takeIf { it > 0 }
-    MemoryDialog(if (clue) "留意此处" else "眉批", { if (!saving) close() }) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(initial.anchor.excerpt, style = MaterialTheme.typography.bodyLarge)
+    MemoryDialog(if (clue) "留意此处" else "眉批", { if (!saving) close() }, expandHeight = false) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "“${initial.anchor.excerpt}”",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
             if (clue) {
-                OutlinedTextField(keywords, { keywords = it }, Modifier.fillMaxWidth(), label = { Text("关键词，用顿号分隔") })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(keywords, { keywords = it }, Modifier.fillMaxWidth(), label = { Text("关键词，用顿号分隔") }, singleLine = true)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("人物", "物品", "地点", "伏笔", "其他").forEach { type ->
-                        FilterChip(category == type, {
-                            if (type == "人物" && interval == "1") interval = "10"
-                            category = type
-                        }, label = { Text(type) })
+                        FilterChip(
+                            selected = category == type,
+                            onClick = {
+                                if (type == "人物" && interval == "1") interval = "10"
+                                category = type
+                            },
+                            label = { Text(type) },
+                            colors = lektvoFilterChipColors(),
+                        )
                     }
                 }
             }
-            OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text(if (clue) "猜想（选填）" else "眉批") })
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(if (clue) "猜想（选填）" else "眉批") },
+                minLines = if (clue) 2 else 3,
+            )
             if (clue) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("再次出现时提醒", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     Switch(reminders, { reminders = it })
-                    Text("再次出现时提醒")
                 }
-                OutlinedTextField(interval, { interval = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(),
-                    label = { Text("最少间隔章数") }, singleLine = true)
+                if (reminders) {
+                    OutlinedTextField(
+                        interval,
+                        { interval = it.filter(Char::isDigit) },
+                        Modifier.fillMaxWidth(),
+                        label = { Text("最少间隔章数") },
+                        singleLine = true,
+                    )
+                }
             }
-            if (error) Text("保存失败，请重试", color = MaterialTheme.colorScheme.error)
+            if (error) Text("保存失败，请重试", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        Button(onClick = {
-            saving = true
-            scope.launch {
-                try {
-                    save(initial.copy(keywords = terms.joinToString("\n"), category = category, note = note,
-                        reminders = reminders, interval = chapterInterval ?: 1, updatedAt = System.currentTimeMillis()))
-                    close()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    error = true
-                } finally {
-                    saving = false
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = {
+                saving = true
+                scope.launch {
+                    try {
+                        save(initial.copy(keywords = terms.joinToString("\n"), category = category, note = note,
+                            reminders = reminders, interval = chapterInterval ?: 1, updatedAt = System.currentTimeMillis()))
+                        close()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = true
+                    } finally {
+                        saving = false
+                    }
                 }
-            }
-        }, enabled = !saving && if (clue) terms.isNotEmpty() && chapterInterval != null else note.isNotBlank()) {
+            },
+            enabled = !saving && if (clue) terms.isNotEmpty() && chapterInterval != null else note.isNotBlank(),
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
             Text(if (saving) "保存中" else if (error) "重试保存" else "记下此处")
         }
     }
@@ -123,23 +185,38 @@ internal fun MemorySearch(memory: ReadingMemoryRepository, chapter: Chapter, bef
             searching = false
         }
     }
-    MemoryDialog("回溯", close) {
+    MemoryDialog("回溯", close, expandHeight = matches.isNotEmpty()) {
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("回溯关键词") }, singleLine = true)
-        Text((if (searching) "正在查找 · " else "") + "已核实 " + matches.size + " 处")
-        if (incomplete) Text("仅统计本机可查片段")
-        LazyColumn(Modifier.weight(1f)) {
-            if (matches.isNotEmpty()) {
-                item { MatchRow("最近一次", matches.first(), open) }
-                if (!searching) item { MatchRow("初次出现", matches.last(), open) }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            (if (searching) "正在查找 · " else "") + "已核实 " + matches.size + " 处",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (incomplete) Text("仅统计本机可查片段", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!searching && matches.isEmpty()) {
+            Text(
+                "本轮已读正文中暂未找到更早的出现记录，可以先加入留意以便日后重逢提醒。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 16.dp),
+            )
+        } else {
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 380.dp)) {
+                if (matches.isNotEmpty()) {
+                    item { MatchRow("最近一次", matches.first(), open) }
+                    if (!searching) item { MatchRow("初次出现", matches.last(), open) }
+                }
+                items(records.filter { note -> note.kind == "note" && matches.any { hit ->
+                    note.anchor.chapterKey == hit.anchor.chapterKey && note.anchor.fingerprint == hit.anchor.fingerprint &&
+                        note.anchor.start <= hit.anchor.start && note.anchor.endExclusive >= hit.anchor.endExclusive
+                } }, key = { it.id }) { note -> Text("眉批 · " + note.note, Modifier.padding(vertical = 8.dp)) }
+                if (matches.isNotEmpty()) item { Text("全部出现记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+                items(matches) { match -> MatchRow(null, match, open) }
             }
-            items(records.filter { note -> note.kind == "note" && matches.any { hit ->
-                note.anchor.chapterKey == hit.anchor.chapterKey && note.anchor.fingerprint == hit.anchor.fingerprint &&
-                    note.anchor.start <= hit.anchor.start && note.anchor.endExclusive >= hit.anchor.endExclusive
-            } }, key = { it.id }) { note -> Text("眉批 · " + note.note, Modifier.padding(vertical = 8.dp)) }
-            if (matches.isNotEmpty()) item { Text("全部出现记录", style = MaterialTheme.typography.titleMedium) }
-            items(matches) { match -> MatchRow(null, match, open) }
         }
-        TextButton(onClick = addClue) { Text("加入留意") }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = addClue, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) { Text("加入留意") }
     }
 }
 
@@ -183,18 +260,28 @@ internal fun MemoryBook(memory: ReadingMemoryRepository, bookId: String, chapter
         }
     }
     if (!showing) return
-    MemoryDialog("拾遗册", close) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    MemoryDialog("拾遗册", close, expandHeight = records.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MemoryFilter.entries.forEach { item ->
-                FilterChip(filter == item, { filter = item; category = null }, label = { Text(item.label) })
+                FilterChip(
+                    selected = filter == item,
+                    onClick = { filter = item; category = null },
+                    label = { Text(item.label) },
+                    colors = lektvoFilterChipColors(),
+                )
             }
         }
-        if (filter == MemoryFilter.CLUE) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (filter == MemoryFilter.CLUE) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             records.map { it.category }.filter(String::isNotBlank).distinct().forEach { type ->
-                FilterChip(category == type, { category = if (category == type) null else type }, label = { Text(type) })
+                FilterChip(
+                    selected = category == type,
+                    onClick = { category = if (category == type) null else type },
+                    label = { Text(type) },
+                    colors = lektvoFilterChipColors(),
+                )
             }
         }
-        message?.let { Text(it) }
+        message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         val visible = records.filter { record ->
             when (filter) {
                 MemoryFilter.ALL -> true
@@ -203,8 +290,17 @@ internal fun MemoryBook(memory: ReadingMemoryRepository, bookId: String, chapter
                 MemoryFilter.ARCHIVED -> record.archivedAt != null
             }
         }
-        LazyColumn(Modifier.weight(1f), state = listState) {
-            if (visible.isEmpty()) item { Text("暂无记录", Modifier.padding(vertical = 16.dp)) }
+        LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 420.dp), state = listState) {
+            if (visible.isEmpty()) {
+                item {
+                    Text(
+                        if (records.isEmpty()) "暂无记录，可在阅读器中长按正文添加留意或眉批。" else "当前分类下暂无记录",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    )
+                }
+            }
             items(visible, key = { it.id }) { record ->
                 MemoryRecord(record)
                 if (unresolved == record.id) Text("待重新定位 · 原文或已读范围不可用")

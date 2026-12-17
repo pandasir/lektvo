@@ -279,7 +279,7 @@ class ReadingMemoryCompletionTest {
         val shelf = ui.runOnUiThread { BookshelfViewModel(app) }
         ui.setContent {
             CompositionLocalProvider(LocalAppContainer provides app) {
-                BookshelfScreen({}, {}, onDetails = {}, viewModel = shelf)
+                BookshelfScreen(onOpenBook = {}, onImport = {}, onDetails = {}, viewModel = shelf)
             }
         }
         ui.runOnIdle {

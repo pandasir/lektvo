@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -174,6 +175,7 @@ fun ReaderScreen(
     viewModel: ReaderViewModel,
     onBack: () -> Unit,
     onDetails: (() -> Unit)? = null,
+    onRecap: (() -> Unit)? = null,
     onOpenKeepsake: ((Int) -> Unit)? = null,
     selectedChapter: Int? = null,
     onConsumed: () -> Unit = {},
@@ -381,7 +383,11 @@ fun ReaderScreen(
     }
     LaunchedEffect(viewport) {
         if (viewport != null) {
-            delay(READING_STABLE_MS)
+            while (true) {
+                val wait = viewModel.session.remainingStableMs() ?: return@LaunchedEffect
+                if (wait <= 0L) break
+                delay(wait)
+            }
             viewModel.session.checkpoint()
             delay(READING_IDLE_MS - READING_STABLE_MS)
             viewModel.session.close()
@@ -532,30 +538,55 @@ fun ReaderScreen(
                 val selected = selection
                 if (selected != null && layout != null && !panelOpen) {
                     val excerpt = layout.sourceText.substring(selected.start, selected.end)
-                    androidx.compose.material3.Surface(Modifier.align(Alignment.TopCenter), color = palette.surface) {
-                        FlowRow {
-                            TextButton(onClick = {
-                                val manager = view.context.getSystemService(android.content.ClipboardManager::class.java)
-                                manager?.setPrimaryClip(android.content.ClipData.newPlainText("原文", excerpt))
-                            }) { Text("复制", color = palette.text) }
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        color = palette.surface,
+                        shadowElevation = 6.dp,
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, palette.divider),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val manager = view.context.getSystemService(android.content.ClipboardManager::class.java)
+                                    manager?.setPrimaryClip(android.content.ClipData.newPlainText("原文", excerpt))
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) { Text("复制", color = palette.text) }
                             val record = relink
                             if (record != null && chapter != null) {
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        try {
-                                            val anchor = memory.makeAnchor(chapter, layout.fingerprint, layout.sourceText, selected)
-                                            memory.relink(record, anchor)
-                                            selection = null
-                                            relink = null
-                                            if (relinkRecordId != null) onBack()
-                                        } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { snackbar.showSnackbar("重新关联失败") }
-                                    }
-                                }) { Text("关联这段原文", color = palette.text) }
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            try {
+                                                val anchor = memory.makeAnchor(chapter, layout.fingerprint, layout.sourceText, selected)
+                                                memory.relink(record, anchor)
+                                                selection = null
+                                                relink = null
+                                                if (relinkRecordId != null) onBack()
+                                            } catch (cancelled: CancellationException) { throw cancelled }
+                                            catch (_: Exception) { snackbar.showSnackbar("重新关联失败") }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) { Text("关联这段原文", color = palette.accent) }
                             } else {
-                                TextButton(onClick = { search = true }, enabled = state.previewTitle == null) { Text("回溯", color = palette.text) }
-                                TextButton(onClick = { openEditor("clue") }) { Text("留意", color = palette.text) }
-                                TextButton(onClick = { openEditor("note") }) { Text("眉批", color = palette.text) }
+                                TextButton(
+                                    onClick = { search = true },
+                                    enabled = state.previewTitle == null,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) { Text("回溯", color = palette.text) }
+                                TextButton(
+                                    onClick = { openEditor("clue") },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) { Text("留意", color = palette.text) }
+                                TextButton(
+                                    onClick = { openEditor("note") },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) { Text("眉批", color = palette.text) }
                             }
                         }
                     }
@@ -644,17 +675,34 @@ fun ReaderScreen(
             onTabChange = { settingsTab = it },
             viewModel = viewModel,
             onDetails = onDetails?.let { open -> { viewModel.closeSettings(); open() } },
+            onRecap = onRecap?.let { open -> { viewModel.closeSettings(); open() } },
             onMemory = if (state.previewTitle == null) ({ viewModel.closeSettings(); bookOpen = true }) else null,
             onDismiss = viewModel::closeSettings,
         )
     }
 
     MaterialTheme(colorScheme = if (palette.isDark) darkColorScheme(
-        primary = palette.accent, onPrimary = palette.onAccent, surface = palette.surface, onSurface = palette.text,
-        onSurfaceVariant = palette.secondary, error = palette.danger,
+        primary = palette.accent,
+        onPrimary = palette.onAccent,
+        primaryContainer = palette.accent.copy(alpha = 0.22f),
+        onPrimaryContainer = palette.accent,
+        surface = palette.surface,
+        onSurface = palette.text,
+        surfaceContainerLow = palette.background,
+        onSurfaceVariant = palette.secondary,
+        outlineVariant = palette.divider,
+        error = palette.danger,
     ) else lightColorScheme(
-        primary = palette.accent, onPrimary = palette.onAccent, surface = palette.surface, onSurface = palette.text,
-        onSurfaceVariant = palette.secondary, error = palette.danger,
+        primary = palette.accent,
+        onPrimary = palette.onAccent,
+        primaryContainer = palette.accent.copy(alpha = 0.16f),
+        onPrimaryContainer = palette.accent,
+        surface = palette.surface,
+        onSurface = palette.text,
+        surfaceContainerLow = palette.background,
+        onSurfaceVariant = palette.secondary,
+        outlineVariant = palette.divider,
+        error = palette.danger,
     )) {
         val currentSelection = selection
         if (search && chapter != null && currentSelection != null && layout != null) {
@@ -1648,6 +1696,7 @@ private fun ReaderSettingsSheet(
     tab: Int,
     onTabChange: (Int) -> Unit,
     onDetails: (() -> Unit)?,
+    onRecap: (() -> Unit)?,
     onMemory: (() -> Unit)?,
     viewModel: ReaderViewModel,
     onDismiss: () -> Unit,
@@ -1700,11 +1749,39 @@ private fun ReaderSettingsSheet(
                 when (tab) {
                     0 -> TypesettingTab(state, palette, viewModel)
                     1 -> AppearanceTab(state, palette, viewModel)
-                    else -> Column {
-                        if (onDetails != null) TextButton(onClick = onDetails) { Text("书籍详情", color = palette.accent) }
-                        if (onMemory != null) TextButton(onClick = onMemory) { Text("拾遗册", color = palette.accent) }
-                        if (state.book?.isRemote == true) {
-                            TextButton(onClick = { showNurture = true }) { Text("养书计划", color = palette.accent) }
+                    else -> Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val quickActions = buildList {
+                            if (onDetails != null) add("书籍详情" to onDetails)
+                            if (onMemory != null) add("拾遗册" to onMemory)
+                            if (onRecap != null && state.previewTitle == null) add("前情回顾" to onRecap)
+                            if (state.book?.isRemote == true) add("养书计划" to { showNurture = true })
+                        }
+                        if (quickActions.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                quickActions.chunked(2).forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        rowItems.forEach { (label, action) ->
+                                            Surface(
+                                                onClick = action,
+                                                shape = MaterialTheme.shapes.small,
+                                                color = palette.background,
+                                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                                    Text(label, color = palette.text, style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                        }
+                                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
                         }
                         FlipTab(state, palette, viewModel)
                     }

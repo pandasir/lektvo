@@ -201,6 +201,34 @@ class ReadingMemoryRepository(
         rows.asSequence().filter { it.fingerprint == fingerprint && it.endExclusive <= length }
             .map { TextRange(it.start, it.endExclusive) }.toList().coalesce()
 
+    data class ValidChapterReadState(
+        val chapter: Chapter,
+        val fingerprint: String,
+        val text: String,
+        val ranges: List<TextRange>,
+    )
+
+    suspend fun validReadStates(bookId: String, round: Int? = null): List<ValidChapterReadState> = withContext(Dispatchers.IO) {
+        val readingRound = round ?: activeRound(bookId)
+        val rowsByKey = dao.ranges(bookId, readingRound).groupBy { it.chapterKey }
+        if (rowsByKey.isEmpty()) return@withContext emptyList()
+        books.chapters(bookId).mapNotNull { chapter ->
+            val rows = rowsByKey[chapter.memoryKey()] ?: return@mapNotNull null
+            val text = loadLocal(chapter) ?: return@mapNotNull null
+            if (text.isEmpty()) return@mapNotNull null
+            val fingerprint = chapterFingerprint(text)
+            val ranges = validRanges(rows, fingerprint, text.length)
+            if (ranges.isEmpty()) null else ValidChapterReadState(chapter, fingerprint, text, ranges)
+        }
+    }
+
+    suspend fun confirmedCharacterAliasGroups(bookId: String, round: Int? = null): List<String> = withContext(Dispatchers.IO) {
+        val readingRound = round ?: activeRound(bookId)
+        dao.records(bookId, readingRound)
+            .filter { it.kind == "CLUE" && it.category == "人物" && it.keywords.isNotBlank() }
+            .map { it.keywords }
+    }
+
     data class Match(val chapter: Chapter, val anchor: TextAnchor, val snippet: String)
     data class SearchBatch(val matches: List<Match> = emptyList(), val incomplete: Boolean = false)
     data class SearchBoundary(val chapter: Chapter, val offset: Int) {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 class BookRepository(
     private val db: LektvoDatabase,
     private val files: BookFiles,
+    private val onBeforeDelete: ((String) -> Unit)? = null,
 ) {
     private val bookDao get() = db.bookDao()
     private val chapterDao get() = db.chapterDao()
@@ -212,6 +213,7 @@ class BookRepository(
     }
 
     suspend fun delete(bookId: String) {
+        onBeforeDelete?.invoke(bookId)
         db.withTransaction {
             progressDao.delete(bookId)
             chapterDao.deleteByBook(bookId)

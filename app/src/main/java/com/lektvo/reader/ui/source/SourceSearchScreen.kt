@@ -32,6 +32,7 @@ fun SourceSearchScreen(
     onImport: () -> Unit,
     onOpenBook: (String) -> Unit,
     onPreviewBook: (SearchHit) -> Unit,
+    onOpenSubscriptions: () -> Unit = {},
     viewModel: SourceSearchViewModel = containerViewModel { SourceSearchViewModel(it) },
     sources: SourceListViewModel = containerViewModel { SourceListViewModel(it) },
 ) {
@@ -53,9 +54,13 @@ fun SourceSearchScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
             Row(Modifier.heightIn(min = 76.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("搜书", Modifier.weight(1f), style = MaterialTheme.typography.displaySmall)
+                TextButton(onClick = onOpenSubscriptions) {
+                    Icon(Icons.Outlined.RssFeed, null, Modifier.size(18.dp))
+                    Text("订阅", Modifier.padding(start = 4.dp))
+                }
                 TextButton(onClick = { showSources = true }) {
-                    Icon(Icons.Outlined.Layers, null, Modifier.size(19.dp))
-                    Text("书源管理", Modifier.padding(start = 8.dp))
+                    Icon(Icons.Outlined.Layers, null, Modifier.size(18.dp))
+                    Text("书源", Modifier.padding(start = 4.dp))
                 }
             }
             OutlinedTextField(state.query, viewModel::setQuery, Modifier.fillMaxWidth(),

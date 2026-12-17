@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.lektvo.reader.domain.assistant.AssistantConfig
+import com.lektvo.reader.domain.assistant.AssistantProviderKind
 import com.lektvo.reader.domain.reader.ReaderFont
 import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.ReaderSettings
@@ -98,6 +100,67 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[nurtureScheduledCheckKey] = enabled }
     }
 
+    // ------------------------------------------------------------ 可选书童（默认关闭）
+
+    val assistantConfig: Flow<AssistantConfig> =
+        context.settingsDataStore.data.map(::readAssistantConfig)
+
+    private fun readAssistantConfig(prefs: Preferences): AssistantConfig {
+        val defaults = AssistantConfig()
+        return AssistantConfig(
+            enabled = prefs[assistantEnabledKey] ?: false,
+            confirmed = prefs[assistantConfirmedKey] ?: false,
+            providerKind = AssistantProviderKind.entries.firstOrNull {
+                it.name == prefs[assistantProviderKey]
+            } ?: defaults.providerKind,
+            endpoint = prefs[assistantEndpointKey] ?: "",
+            modelName = prefs[assistantModelKey] ?: "",
+            timeoutSeconds = (prefs[assistantTimeoutKey] ?: defaults.timeoutSeconds).coerceIn(5, 180),
+            configVersion = (prefs[assistantConfigVersionKey] ?: defaults.configVersion).coerceAtLeast(1),
+        )
+    }
+
+    suspend fun updateAssistantConfig(transform: (AssistantConfig) -> AssistantConfig) {
+        context.settingsDataStore.edit { prefs ->
+            val current = readAssistantConfig(prefs)
+            val next = transform(current)
+            val endpointChanged = current.endpoint.trim() != next.endpoint.trim()
+            val providerChanged = current.providerKind != next.providerKind
+            val modelChanged = current.modelName.trim() != next.modelName.trim()
+            val version = if (endpointChanged || providerChanged || modelChanged) {
+                maxOf(current.configVersion + 1, next.configVersion)
+            } else {
+                next.configVersion.coerceAtLeast(1)
+            }
+            // 更换服务方或地址后，需重新确认披露方可启用
+            val confirmed = if (providerChanged || endpointChanged) {
+                false
+            } else {
+                next.confirmed
+            }
+            prefs[assistantEnabledKey] = next.enabled && confirmed
+            prefs[assistantConfirmedKey] = confirmed
+            prefs[assistantProviderKey] = next.providerKind.name
+            prefs[assistantEndpointKey] = next.endpoint.trim()
+            prefs[assistantModelKey] = next.modelName.trim()
+            prefs[assistantTimeoutKey] = next.timeoutSeconds.coerceIn(5, 180)
+            prefs[assistantConfigVersionKey] = version
+        }
+    }
+
+    suspend fun confirmAndEnableAssistant() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[assistantConfirmedKey] = true
+            prefs[assistantEnabledKey] = true
+        }
+    }
+
+    suspend fun disableAssistant() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[assistantEnabledKey] = false
+        }
+    }
+
     private companion object {
         val fontKey = stringPreferencesKey("reader_font")
         val lightKey = stringPreferencesKey("reader_last_light")
@@ -115,6 +178,13 @@ class SettingsStore(private val context: Context) {
         val keepScreenOnKey = booleanPreferencesKey("reader_keep_screen_on")
         val pageInfoKey = booleanPreferencesKey("reader_page_info")
         val nurtureScheduledCheckKey = booleanPreferencesKey("nurture_scheduled_check")
+        val assistantEnabledKey = booleanPreferencesKey("assistant_enabled")
+        val assistantConfirmedKey = booleanPreferencesKey("assistant_confirmed")
+        val assistantProviderKey = stringPreferencesKey("assistant_provider_kind")
+        val assistantEndpointKey = stringPreferencesKey("assistant_endpoint")
+        val assistantModelKey = stringPreferencesKey("assistant_model_name")
+        val assistantTimeoutKey = intPreferencesKey("assistant_timeout_seconds")
+        val assistantConfigVersionKey = intPreferencesKey("assistant_config_version")
     }
 }
 

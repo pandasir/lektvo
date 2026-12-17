@@ -191,7 +191,7 @@ private fun StatsSummaryCard(stats: ReadingStatsSummary) {
             HorizontalDivider(thickness = 0.5.dp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 StatCell(
-                    value = if (stats.totalNewChars > 0) "${formatCharCount(stats.totalNewChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())}字" else "—",
+                    value = if (stats.totalNewChars > 0) "${formatCharCount(stats.totalNewChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())} 字" else "—",
                     label = "累计阅读",
                     modifier = Modifier.weight(1f),
                 )

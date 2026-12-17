@@ -44,6 +44,11 @@ class ReadingSessionTracker(
         exposure = Exposure(viewport, now, wallTime(), ++step)
     }
 
+    fun remainingStableMs(): Long? {
+        val reading = exposure ?: return null
+        return (READING_STABLE_MS - (elapsed() - reading.start)).coerceAtLeast(0L)
+    }
+
     fun checkpoint() {
         val reading = exposure ?: return
         val duration = (elapsed() - reading.start).coerceAtMost(READING_IDLE_MS)

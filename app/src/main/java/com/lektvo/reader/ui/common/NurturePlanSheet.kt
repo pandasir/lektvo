@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -117,7 +118,8 @@ fun NurturePlanSheet(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pickingRelocate by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -200,10 +202,13 @@ fun NurturePlanSheet(
                         enabled = reason == null || targetKind == kind,
                         onClick = { targetKind = kind; errorMessage = null },
                         label = { Text(kind.label) },
+                        colors = lektvoFilterChipColors(),
                     )
                 }
             }
-            availability[targetKind]?.let { unavailable ->
+            val unavailableSummary = availability[targetKind]
+                ?: availability.entries.firstOrNull { it.value != null }?.let { (k, msg) -> "${k.label}暂不可用：$msg" }
+            unavailableSummary?.let { unavailable ->
                 Text(unavailable, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
@@ -215,6 +220,7 @@ fun NurturePlanSheet(
                                 selected = chapterInput == preset.toString(),
                                 onClick = { chapterInput = preset.toString(); errorMessage = null },
                                 label = { Text("$preset 章") },
+                                colors = lektvoFilterChipColors(),
                             )
                         }
                     }
@@ -234,6 +240,7 @@ fun NurturePlanSheet(
                                 selected = dateDaysInput == days.toString(),
                                 onClick = { dateDaysInput = days.toString(); errorMessage = null },
                                 label = { Text(label) },
+                                colors = lektvoFilterChipColors(),
                             )
                         }
                     }
@@ -253,6 +260,7 @@ fun NurturePlanSheet(
                                 selected = charsInput == v.toString(),
                                 onClick = { charsInput = v.toString(); errorMessage = null },
                                 label = { Text(label) },
+                                colors = lektvoFilterChipColors(),
                             )
                         }
                     }
@@ -272,6 +280,7 @@ fun NurturePlanSheet(
                                 selected = durationMinutesInput == mins.toString(),
                                 onClick = { durationMinutesInput = mins.toString(); errorMessage = null },
                                 label = { Text(label) },
+                                colors = lektvoFilterChipColors(),
                             )
                         }
                     }

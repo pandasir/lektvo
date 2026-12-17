@@ -1082,8 +1082,13 @@ private fun ScrollReader(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && restoredFor === paginated) {
-                    draggedPastStart = available.y > 0f && !scrollState.canScrollBackward
-                    draggedPastEnd = available.y < 0f && !scrollState.canScrollForward
+                    if (available.y > 0f) {
+                        draggedPastStart = !scrollState.canScrollBackward
+                        draggedPastEnd = false
+                    } else if (available.y < 0f) {
+                        draggedPastEnd = !scrollState.canScrollForward
+                        draggedPastStart = false
+                    }
                 }
                 return Offset.Zero
             }

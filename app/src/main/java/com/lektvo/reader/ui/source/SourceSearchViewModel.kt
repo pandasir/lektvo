@@ -15,13 +15,36 @@ import kotlinx.coroutines.isActive
 
 internal val SearchHit.identity get() = sourceId to book.bookUrl
 
+private val AUTHOR_PREFIX_REGEX = Regex("""^(?:作者|著)\s*[:：]?\s*""")
+
+internal fun normalizeAuthor(raw: String?): String =
+    raw.orEmpty().trim().replace(AUTHOR_PREFIX_REGEX, "").trim()
+
 internal fun groupedHits(hits: List<SearchHit>, query: String, relevant: Boolean): List<List<SearchHit>> {
-    val groups = hits.distinctBy { it.identity }.groupBy { hit ->
+    val distinct = hits.distinctBy { it.identity }
+    val authorsByTitle = distinct
+        .mapNotNull { hit ->
+            val title = hit.book.name.trim()
+            val author = normalizeAuthor(hit.book.author)
+            if (title.isNotEmpty() && author.isNotEmpty()) title to author else null
+        }
+        .groupBy({ it.first }, { it.second })
+        .mapValues { (_, authors) -> authors.distinct() }
+
+    val groups = distinct.groupBy { hit ->
         val title = hit.book.name.trim()
-        val author = hit.book.author.orEmpty().trim()
-        if (title.isEmpty() || author.isEmpty()) Triple(false, hit.sourceId, hit.book.bookUrl)
-        else Triple(true, title, author)
-    }.values.toList()
+        val author = normalizeAuthor(hit.book.author)
+        val resolvedAuthor = when {
+            title.isEmpty() -> ""
+            author.isNotEmpty() -> author
+            else -> authorsByTitle[title]?.singleOrNull().orEmpty()
+        }
+        if (title.isEmpty() || resolvedAuthor.isEmpty()) Triple(false, hit.sourceId, hit.book.bookUrl)
+        else Triple(true, title, resolvedAuthor)
+    }.values.map { group ->
+        // Prefer hits with an explicit non-empty author first so the group card displays the author name
+        group.sortedByDescending { normalizeAuthor(it.book.author).isNotEmpty() }
+    }
     return if (relevant) groups.sortedByDescending { it.first().book.name.trim() == query.trim() } else groups
 }
 

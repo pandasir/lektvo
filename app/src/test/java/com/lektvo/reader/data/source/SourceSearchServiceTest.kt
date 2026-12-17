@@ -250,4 +250,22 @@ class SourceSearchServiceTest {
             hit("甲", "3", null), hit("乙", "3", null)), "三国", true)
         assertEquals(listOf(3, 1, 1, 1), groups.map { it.size })
     }
+
+    @Test fun normalizeAuthorPrefixAndMergeUniqueTitleAuthor() {
+        fun hit(source: String, page: String, author: String?) = SearchHit(
+            com.lektvo.reader.domain.source.SourceBook(source, "原来我是仙道天骄", author, page), source, source, false,
+        )
+        val groups = com.lektvo.reader.ui.source.groupedHits(
+            listOf(
+                hit("甲", "1", "醋六香"),
+                hit("乙", "1", "作者：醋六香"),
+                hit("丙", "1", "作者: 醋六香"),
+                hit("丁", "1", null),
+                hit("戊", "1", "  "),
+            ),
+            "原来我是仙道天骄",
+            true,
+        )
+        assertEquals(listOf(5), groups.map { it.size })
+    }
 }

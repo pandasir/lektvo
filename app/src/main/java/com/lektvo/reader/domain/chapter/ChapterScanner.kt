@@ -2,7 +2,11 @@ package com.lektvo.reader.domain.chapter
 
 import com.lektvo.reader.domain.encoding.TextEncoding
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.Charset
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
 
 /**
  * 流式分章扫描（见 design.md D4）。
@@ -95,14 +99,14 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         rules.forEach { stats[it.id] = Acc(it) }
         var streamChars = 0L
 
-        val totalBytes = readChunks(input, encoding, charset) { text, _, chunkCharBase ->
+        val totalBytes = readChunks(input, encoding, charset) { text, _, _, _, chunkCharBase ->
             var i = 0
             while (true) {
                 var end = text.indexOf('\n', i)
                 if (end < 0) end = text.length
                 var lineEnd = end
                 if (lineEnd > i && text[lineEnd - 1] == '\r') lineEnd--
-                val line = text.substring(i, lineEnd).trim()
+                val line = text.substring(i, lineEnd).trimStart('\uFEFF').trim()
                 if (line.isNotEmpty()) {
                     val pos = chunkCharBase + i
                     stats.values.forEach { acc ->
@@ -140,19 +144,42 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
 
     // ---------------------------------------------------------------- pass 2
 
-    /** 在块内按需把「字符下标」换算成「全局字节偏移」，全程只顺序编码一次。 */
+    /** 在块内按需把「字符下标」换算成「全局字节偏移」，含替换字符时直接按原始字节解码定位避免漂移。 */
     private class ChunkCursor(
         val text: String,
+        val chunkBytes: ByteArray,
+        val chunkByteLength: Int,
         val chunkByteStart: Long,
         val charset: Charset,
     ) {
+        private val chunkByteEnd = chunkByteStart + chunkByteLength
+        private val hasReplacement = text.indexOf('\uFFFD') >= 0
+        private var decoder: CharsetDecoder? = null
+        private var inBuf: ByteBuffer? = null
         private var local = 0
         private var byteCursor = chunkByteStart
 
         fun byteAt(index: Int): Long {
-            if (index > local) {
-                byteCursor += encodeLen(text, local, index, charset)
-                local = index
+            val clamped = index.coerceIn(local, text.length)
+            if (clamped == text.length) {
+                local = text.length
+                byteCursor = chunkByteEnd
+                return byteCursor
+            }
+            if (clamped > local) {
+                if (hasReplacement) {
+                    val dec = decoder ?: charset.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPLACE)
+                        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                        .also { decoder = it }
+                    val buf = inBuf ?: ByteBuffer.wrap(chunkBytes, 0, chunkByteLength).also { inBuf = it }
+                    val out = CharBuffer.allocate(clamped - local)
+                    dec.decode(buf, out, true)
+                    byteCursor = (chunkByteStart + buf.position().toLong()).coerceAtMost(chunkByteEnd)
+                } else {
+                    byteCursor = (byteCursor + encodeLen(text, local, clamped, charset)).coerceAtMost(chunkByteEnd)
+                }
+                local = clamped
             }
             return byteCursor
         }
@@ -175,8 +202,8 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         var chars = 0
         var nonWhitespace = 0
 
-        val totalBytes = readChunks(input, encoding, charset) { text, chunkByteStart, chunkCharBase ->
-            val cursor = ChunkCursor(text, chunkByteStart, charset)
+        val totalBytes = readChunks(input, encoding, charset) { text, chunkBytes, chunkByteLen, chunkByteStart, chunkCharBase ->
+            val cursor = ChunkCursor(text, chunkBytes, chunkByteLen, chunkByteStart, charset)
             var segmentStart = 0
             while (targetIndex < targets.size && targets[targetIndex] < chunkCharBase + text.length) {
                 val localTarget = (targets[targetIndex] - chunkCharBase).toInt().coerceIn(segmentStart, text.length)
@@ -191,7 +218,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                         out += ScannedChapter(PROLOGUE_TITLE, 0, targetByte, chars)
                     }
                 } else if (chars > 0) {
-                    out += ScannedChapter(open, startByte, targetByte - startByte, chars)
+                    out += ScannedChapter(open, startByte, (targetByte - startByte).coerceAtLeast(0L), chars)
                 }
 
                 title = titleAt(text, localTarget) ?: "第${targetIndex + 1}章"
@@ -208,7 +235,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
 
         val open = title
         if (open != null && chars > 0) {
-            out += ScannedChapter(open, startByte, totalBytes - startByte, chars)
+            out += ScannedChapter(open, startByte, (totalBytes - startByte).coerceAtLeast(0L), chars)
         }
         return out
     }
@@ -223,8 +250,8 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         var startByte = 0L
         var sinceStart = 0
 
-        val totalBytes = readChunks(input, encoding, charset) { text, chunkByteStart, _ ->
-            val cursor = ChunkCursor(text, chunkByteStart, charset)
+        val totalBytes = readChunks(input, encoding, charset) { text, chunkBytes, chunkByteLen, chunkByteStart, _ ->
+            val cursor = ChunkCursor(text, chunkBytes, chunkByteLen, chunkByteStart, charset)
             var segmentStart = 0
             for (i in text.indices) {
                 val ch = text[i]
@@ -237,7 +264,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                     out += ScannedChapter(
                         title = "第${index}节",
                         byteStart = startByte,
-                        byteLength = cutByte - startByte,
+                        byteLength = (cutByte - startByte).coerceAtLeast(0L),
                         charCount = sinceStart,
                     )
                     startByte = cutByte
@@ -250,7 +277,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
 
         if (sinceStart > 0) {
             index++
-            out += ScannedChapter("第${index}节", startByte, totalBytes - startByte, sinceStart)
+            out += ScannedChapter("第${index}节", startByte, (totalBytes - startByte).coerceAtLeast(0L), sinceStart)
         }
         return out
     }
@@ -259,7 +286,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
     private fun titleAt(text: String, index: Int): String? {
         if (index < 0 || index >= text.length) return null
         val end = text.indexOf('\n', index).let { if (it < 0) text.length else it }
-        return text.substring(index, end).trim().ifEmpty { null }
+        return text.substring(index, end).trimStart('\uFEFF').trim().ifEmpty { null }
     }
 
     // ---------------------------------------------------------------- chunking
@@ -274,7 +301,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         input: InputStream,
         encoding: TextEncoding,
         charset: Charset,
-        consume: (text: String, chunkByteStart: Long, chunkCharBase: Long) -> Unit,
+        consume: (text: String, chunkBytes: ByteArray, chunkByteLen: Int, chunkByteStart: Long, chunkCharBase: Long) -> Unit,
     ): Long {
         var byteBase = 0L
         var charBase = 0L
@@ -289,12 +316,17 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                 buffer.copyInto(all, carry.size, 0, read)
 
                 if (all.size > MAX_LINE_BYTES) {
-                    // 极端单行文本：放弃按行切分，整块处理
-                    val text = String(all, charset)
-                    consume(text, byteBase, charBase)
+                    // 极端单行文本：按编码字符边界安全切分，避免截断 UTF-16 双字节或 UTF-8 多字节序列
+                    val safeCut = safeEmergencyCut(all, encoding)
+                    if (safeCut <= 0) {
+                        carry = all
+                        continue
+                    }
+                    val text = String(all, 0, safeCut, charset)
+                    consume(text, all, safeCut, byteBase, charBase)
                     charBase += text.length
-                    byteBase += all.size
-                    carry = ByteArray(0)
+                    byteBase += safeCut.toLong()
+                    carry = if (safeCut < all.size) all.copyOfRange(safeCut, all.size) else ByteArray(0)
                     continue
                 }
 
@@ -304,20 +336,68 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                     continue
                 }
                 val text = String(all, 0, cut, charset)
-                consume(text, byteBase, charBase)
+                consume(text, all, cut, byteBase, charBase)
                 charBase += text.length
                 byteBase += cut.toLong()
                 carry = all.copyOfRange(cut, all.size)
             }
             if (carry.isNotEmpty()) {
                 val text = String(carry, charset)
-                consume(text, byteBase, charBase)
+                consume(text, carry, carry.size, byteBase, charBase)
                 byteBase += carry.size
             }
         } finally {
             runCatching { input.close() }
         }
         return byteBase
+    }
+
+    private fun safeEmergencyCut(bytes: ByteArray, encoding: TextEncoding): Int = when (encoding) {
+        TextEncoding.UTF16LE -> {
+            var cut = bytes.size and 1.inv()
+            if (cut >= 2) {
+                val codeUnit = ((bytes[cut - 1].toInt() and 0xFF) shl 8) or (bytes[cut - 2].toInt() and 0xFF)
+                if (codeUnit in 0xD800..0xDBFF) cut -= 2
+            }
+            cut
+        }
+
+        TextEncoding.UTF16BE -> {
+            var cut = bytes.size and 1.inv()
+            if (cut >= 2) {
+                val codeUnit = ((bytes[cut - 2].toInt() and 0xFF) shl 8) or (bytes[cut - 1].toInt() and 0xFF)
+                if (codeUnit in 0xD800..0xDBFF) cut -= 2
+            }
+            cut
+        }
+
+        TextEncoding.UTF8, TextEncoding.UTF8_BOM -> {
+            var cut = bytes.size
+            // 若尾部是不完整的 UTF-8 多字节序列，回退到该序列起始字节之前
+            var cont = 0
+            while (cut > 0 && cont < 3 && (bytes[cut - 1].toInt() and 0xC0) == 0x80) {
+                cut--
+                cont++
+            }
+            if (cut > 0) {
+                val lead = bytes[cut - 1].toInt() and 0xFF
+                val expectedLen = when {
+                    lead < 0x80 -> 1
+                    (lead and 0xE0) == 0xC0 -> 2
+                    (lead and 0xF0) == 0xE0 -> 3
+                    (lead and 0xF8) == 0xF0 -> 4
+                    else -> 1
+                }
+                if (cont + 1 < expectedLen) {
+                    cut--
+                } else {
+                    cut = bytes.size
+                }
+            }
+            cut
+        }
+
+        else -> bytes.size
     }
 
     private fun findCut(bytes: ByteArray, encoding: TextEncoding): Int = when (encoding) {

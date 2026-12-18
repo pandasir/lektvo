@@ -150,6 +150,8 @@ class RssArticleViewModel(
                         openInWebView = content == null,
                     )
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (failure: Throwable) {
                 // 抽取失败降级为原网页，而不是显示错误页
                 _state.update { it.copy(loading = false, openInWebView = true) }

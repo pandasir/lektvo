@@ -278,4 +278,21 @@ class RuleParserTest {
         assertFalse(rule.needsScript)
         assertTrue(rule.scriptSnippets.isEmpty())
     }
+
+    @Test
+    fun singleHashDeletePipeAndRootRelativeFallbackWork() {
+        val rule = RuleParser.parseValue("a@text##广告词")
+        assertEquals(1, rule.pipes.size)
+        assertEquals("第一章", rule.pipes.single().applyTo("第一章广告词"))
+
+        // 含空格导致 URI.resolve 失败时，根相对路径必须回退到 origin 而非截断域名
+        assertEquals(
+            "https://example.com/book/1 2",
+            UrlTools.absolute("https://example.com", "/book/1 2"),
+        )
+        assertEquals(
+            "https://example.com/book/1 2",
+            UrlTools.absolute("https://example.com/a/b/c", "/book/1 2"),
+        )
+    }
 }

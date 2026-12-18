@@ -29,15 +29,16 @@ class RequestLimiter(
     private val nextAllowedAt = mutableMapOf<String, Long>()
 
     suspend fun <T> withSlot(host: String, intervalMs: Long = defaultIntervalMs, block: suspend () -> T): T {
-        semaphore.withPermit {
-            val wait = lock.withLock {
-                val next = nextAllowedAt[host] ?: 0L
-                val start = maxOf(now(), next)
-                nextAllowedAt[host] = start + intervalMs
-                start - now()
-            }
-            if (wait > 0) withContext(dispatcher) { sleep(wait) }
-            return block()
+        val wait = lock.withLock {
+            val current = now()
+            val next = nextAllowedAt[host] ?: 0L
+            val start = maxOf(current, next)
+            nextAllowedAt[host] = start + intervalMs
+            start - current
+        }
+        if (wait > 0) withContext(dispatcher) { sleep(wait) }
+        return semaphore.withPermit {
+            block()
         }
     }
 

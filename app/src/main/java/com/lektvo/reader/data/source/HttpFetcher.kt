@@ -1,18 +1,34 @@
 package com.lektvo.reader.data.source
 
+import com.lektvo.reader.domain.encoding.EncodingDetector
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /** 抓取请求。POST 用 [body] 区分，`null` 即 GET。 */
 data class FetchRequest(
@@ -53,6 +69,20 @@ class HttpFetcher(
     private val retries: Int = 1,
 ) {
 
+    private val effectiveClient: OkHttpClient = if (
+        client.connectTimeoutMillis.toLong() == timeoutMs &&
+        client.readTimeoutMillis.toLong() == timeoutMs &&
+        client.writeTimeoutMillis.toLong() == timeoutMs
+    ) {
+        client
+    } else {
+        client.newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     suspend fun fetch(request: FetchRequest): FetchResponse {
         val host = request.url.toHttpUrlOrNull()?.host ?: request.url
         return limiter.withSlot(host) { executeWithRetry(request) }
@@ -62,8 +92,11 @@ class HttpFetcher(
         var lastError: FetchFailure? = null
         var attempt = 0
         while (attempt <= retries) {
+            currentCoroutineContext().ensureActive()
             try {
                 return execute(request)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (failure: FetchFailure) {
                 lastError = failure
                 val retryable = failure is FetchFailure.Timeout ||
@@ -76,56 +109,179 @@ class HttpFetcher(
         throw lastError ?: FetchFailure.Network(request.url, IOException("unknown"))
     }
 
-    private suspend fun execute(request: FetchRequest): FetchResponse = withContext(Dispatchers.IO) {
+    private suspend fun execute(request: FetchRequest): FetchResponse {
         val builder = Request.Builder().url(request.url)
-        request.headers.forEach { (key, value) -> builder.header(key, value) }
+        var explicitContentType: String? = null
+        request.headers.forEach { (key, value) ->
+            builder.header(key, value)
+            if (key.equals("Content-Type", ignoreCase = true)) {
+                explicitContentType = value
+            }
+        }
         val body = request.body
         val okRequest = if (request.method.equals("POST", ignoreCase = true) || body != null) {
-            builder.post((body ?: "").toRequestBody()).build()
+            val payload = body ?: ""
+            val mediaType = explicitContentType?.toMediaTypeOrNull() ?: inferPostMediaType(payload)
+            builder.post(payload.toRequestBody(mediaType)).build()
         } else {
             builder.get().build()
         }
 
-        val call = client.newCall(okRequest)
-        try {
-            call.execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) throw FetchFailure.Http(response.code, request.url)
-                FetchResponse(
-                    code = response.code,
-                    body = text,
-                    url = response.request.url.toString(),
-                )
+        val (call, response) = enqueueCancellable(okRequest, request.url)
+        return withContext(Dispatchers.IO) {
+            val cancelledByCoroutine = AtomicBoolean(false)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    cancelledByCoroutine.set(true)
+                    call.cancel()
+                    runCatching { response.close() }
+                }
             }
-        } catch (timeout: SocketTimeoutException) {
-            throw FetchFailure.Timeout(request.url)
-        } catch (failure: FetchFailure) {
-            throw failure
-        } catch (io: IOException) {
-            throw FetchFailure.Network(request.url, io)
+            try {
+                response.use { res ->
+                    val rawBytes = res.body?.bytes() ?: ByteArray(0)
+                    currentCoroutineContext().ensureActive()
+                    if (!res.isSuccessful) throw FetchFailure.Http(res.code, request.url)
+                    val headerCharset = res.body?.contentType()?.charset()
+                    val text = decodeResponseBody(rawBytes, headerCharset)
+                    FetchResponse(
+                        code = res.code,
+                        body = text,
+                        url = res.request.url.toString(),
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (timeout: SocketTimeoutException) {
+                throw FetchFailure.Timeout(request.url)
+            } catch (interrupted: InterruptedIOException) {
+                if (cancelledByCoroutine.get()) throw CancellationException("HTTP request cancelled")
+                throw FetchFailure.Timeout(request.url)
+            } catch (failure: FetchFailure) {
+                throw failure
+            } catch (io: IOException) {
+                if (cancelledByCoroutine.get()) throw CancellationException("HTTP request cancelled")
+                throw FetchFailure.Network(request.url, io)
+            } finally {
+                cancelHandle?.dispose()
+            }
         }
     }
 
-    /** 大文件下载（源包）：流式写盘，不把 20MB 读成 String。 */
-    suspend fun download(url: String, target: java.io.File) = withContext(Dispatchers.IO) {
+    /** 大文件下载（源包）：流式写盘，不把 20MB 读成 String，并响应协程取消。 */
+    suspend fun download(url: String, target: java.io.File) {
         val request = Request.Builder().url(url).get().build()
-        try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw FetchFailure.Http(response.code, url)
-                val body = response.body ?: throw FetchFailure.Network(url, IOException("empty body"))
-                target.outputStream().use { out -> body.byteStream().copyTo(out) }
+        val (call, response) = enqueueCancellable(request, url)
+        withContext(Dispatchers.IO) {
+            val cancelledByCoroutine = AtomicBoolean(false)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    cancelledByCoroutine.set(true)
+                    call.cancel()
+                    runCatching { response.close() }
+                }
             }
-        } catch (timeout: SocketTimeoutException) {
-            throw FetchFailure.Timeout(url)
-        } catch (failure: FetchFailure) {
-            throw failure
-        } catch (io: IOException) {
-            throw FetchFailure.Network(url, io)
+            try {
+                response.use { res ->
+                    if (!res.isSuccessful) throw FetchFailure.Http(res.code, url)
+                    val body = res.body ?: throw FetchFailure.Network(url, IOException("empty body"))
+                    target.outputStream().use { out ->
+                        val buffer = ByteArray(16 * 1024)
+                        val input = body.byteStream()
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                runCatching { target.delete() }
+                throw cancel
+            } catch (timeout: SocketTimeoutException) {
+                throw FetchFailure.Timeout(url)
+            } catch (interrupted: InterruptedIOException) {
+                if (cancelledByCoroutine.get()) throw CancellationException("HTTP download cancelled")
+                throw FetchFailure.Timeout(url)
+            } catch (failure: FetchFailure) {
+                throw failure
+            } catch (io: IOException) {
+                if (cancelledByCoroutine.get()) throw CancellationException("HTTP download cancelled")
+                throw FetchFailure.Network(url, io)
+            } finally {
+                cancelHandle?.dispose()
+            }
         }
+    }
+
+    private suspend fun enqueueCancellable(request: Request, displayUrl: String): Pair<Call, Response> =
+        suspendCancellableCoroutine { cont ->
+            val call = effectiveClient.newCall(request)
+            val cancelledByCoroutine = AtomicBoolean(false)
+            cont.invokeOnCancellation {
+                cancelledByCoroutine.set(true)
+                call.cancel()
+            }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isCancelled) return
+                        val failure = when {
+                            cancelledByCoroutine.get() -> CancellationException("HTTP request cancelled")
+                            e is SocketTimeoutException || e is InterruptedIOException -> FetchFailure.Timeout(displayUrl)
+                            else -> FetchFailure.Network(displayUrl, e)
+                        }
+                        cont.resumeWithException(failure)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isCancelled) {
+                            response.close()
+                            return
+                        }
+                        cont.resume(call to response)
+                    }
+                },
+            )
+        }
+
+    private fun inferPostMediaType(body: String) =
+        if (body.trimStart().let { it.startsWith("{") || it.startsWith("[") }) {
+            "application/json; charset=utf-8".toMediaType()
+        } else {
+            "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+        }
+
+    private fun decodeResponseBody(bytes: ByteArray, headerCharset: Charset?): String {
+        if (bytes.isEmpty()) return ""
+        val resolved = headerCharset ?: sniffHtmlCharset(bytes) ?: sniffFallbackCharset(bytes)
+        return String(bytes, resolved)
+    }
+
+    private fun sniffHtmlCharset(bytes: ByteArray): Charset? {
+        val headLen = minOf(bytes.size, 4096)
+        val headAscii = String(bytes, 0, headLen, Charsets.ISO_8859_1)
+        val match = META_CHARSET_REGEX.find(headAscii) ?: return null
+        val raw = match.groupValues[1].trim().lowercase()
+        val normalized = when (raw) {
+            "gb2312", "gbk", "gb_2312", "gb_2312-80", "csgb2312" -> "GB18030"
+            "utf8" -> "UTF-8"
+            else -> raw
+        }
+        return runCatching { Charset.forName(normalized) }.getOrNull()
+    }
+
+    private fun sniffFallbackCharset(bytes: ByteArray): Charset {
+        if (bytes.all { it >= 0 }) return Charsets.UTF_8
+        val sample = if (bytes.size <= 8192) bytes else bytes.copyOf(8192)
+        val detected = EncodingDetector.detect(sample, limit = sample.size)
+        return runCatching { Charset.forName(detected.best.charsetName) }.getOrDefault(Charsets.UTF_8)
     }
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 10_000L
+        private val META_CHARSET_REGEX = Regex("""(?i)<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_-]+)""")
 
         /** 共享 CookieJar：按域隔离，进程内有效（不做跨启动持久化，避免把登录态写盘）。 */
         fun cookieJar(): CookieJar = object : CookieJar {

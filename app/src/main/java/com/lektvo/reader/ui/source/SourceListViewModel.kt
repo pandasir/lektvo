@@ -6,12 +6,18 @@ import com.lektvo.reader.AppContainer
 import com.lektvo.reader.data.source.SourceJson
 import com.lektvo.reader.domain.source.Source
 import com.lektvo.reader.domain.source.SourceKind
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -38,11 +44,20 @@ object SourceSearchLimit {
     const val MAX_SOURCES = 30
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class SourceListViewModel(private val container: AppContainer) : ViewModel() {
+
+    private data class SourceSnapshot(
+        val list: List<Source>,
+        val groups: List<String>,
+        val enabled: Int,
+    )
 
     private val kind = MutableStateFlow(SourceKind.BOOK)
     private val query = MutableStateFlow("")
+    private val debouncedQuery = query
+        .debounce { if (it.isBlank()) 0L else 150L }
+        .distinctUntilChanged()
     private val groupFilter = MutableStateFlow<String?>(null)
     private val detail = MutableStateFlow<Source?>(null)
     private val confirmDelete = MutableStateFlow<Source?>(null)
@@ -53,20 +68,27 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
     init {
         viewModelScope.launch {
             val filtered = kind.flatMapLatest { type ->
-                combine(container.sources.observeByKind(type), query, groupFilter) { list, text, group ->
-                    SourceListUiState(
-                        kind = type,
-                        sources = list.filter { (group == null || it.group == group) && it.name.contains(text, true) },
+                val snapshot = container.sources.observeByKind(type).map { list ->
+                    SourceSnapshot(
+                        list = list,
                         groups = list.mapNotNull { it.group }.filter { it.isNotBlank() }.distinct().sorted(),
-                        groupFilter = group,
-                        query = text,
-                        total = list.size,
                         enabled = list.count { it.enabled },
                     )
                 }
+                combine(snapshot, debouncedQuery, groupFilter) { snap, text, group ->
+                    SourceListUiState(
+                        kind = type,
+                        sources = snap.list.filter { (group == null || it.group == group) && it.name.contains(text, true) },
+                        groups = snap.groups,
+                        groupFilter = group,
+                        query = text,
+                        total = snap.list.size,
+                        enabled = snap.enabled,
+                    )
+                }.flowOn(Dispatchers.Default)
             }
-            combine(filtered, detail, confirmDelete, error) { list, selected, pending, message ->
-                list.copy(detail = selected, confirmDelete = pending, error = message)
+            combine(filtered, query, detail, confirmDelete, error) { list, rawQuery, selected, pending, message ->
+                list.copy(query = rawQuery, detail = selected, confirmDelete = pending, error = message)
             }.collect { _state.value = it }
         }
     }

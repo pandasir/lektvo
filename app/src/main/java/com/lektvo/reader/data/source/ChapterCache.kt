@@ -28,19 +28,23 @@ open class ChapterCache(private val files: BookFiles) {
 
     fun exists(bookId: String, url: String): Boolean = file(bookId, url).isFile
 
-    /** 原子写：临时文件 → rename。返回是否写成功。 */
+    /** 原子写：独立临时文件 → rename（不先删目标文件，避免并发/崩溃窗口丢失缓存）。返回是否写成功。 */
     open fun write(bookId: String, url: String, text: String): Boolean {
         val target = file(bookId, url)
-        target.parentFile?.mkdirs()
-        val temp = File(target.parentFile, "${target.name}.tmp")
+        val dir = target.parentFile ?: return false
+        dir.mkdirs()
+        var temp: File? = null
         return runCatching {
-            temp.writeText(text)
-            if (target.exists()) target.delete()
-            temp.renameTo(target) || run {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+            temp = File.createTempFile("${target.name}.", ".tmp", dir)
+            val staging = temp!!
+            staging.writeText(text)
+            staging.renameTo(target) || run {
+                staging.copyTo(target, overwrite = true)
+                staging.delete()
                 true
             }
+        }.onFailure {
+            runCatching { temp?.delete() }
         }.getOrDefault(false)
     }
 
@@ -49,7 +53,7 @@ open class ChapterCache(private val files: BookFiles) {
     fun count(bookId: String): Int = files.chaptersDir(bookId).listFiles()?.count { it.isFile && it.name.endsWith(".txt") } ?: 0
 
     fun bytes(bookId: String): Long =
-        files.chaptersDir(bookId).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        files.chaptersDir(bookId).listFiles()?.filter { it.isFile && it.name.endsWith(".txt") }?.sumOf { it.length() } ?: 0L
 
     fun clear(bookId: String) {
         files.chaptersDir(bookId).deleteRecursively()

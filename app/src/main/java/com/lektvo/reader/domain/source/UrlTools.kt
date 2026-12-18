@@ -27,7 +27,8 @@ object UrlTools {
         }.getOrElse {
             // URI 对某些不规范地址（含中文、空格）会抛异常，退化为字符串拼接
             when {
-                refTrimmed.startsWith("/") -> base.substringBeforeLast("/") + refTrimmed
+                refTrimmed.startsWith("/") -> origin(base).trimEnd('/') + refTrimmed
+                base.substringAfter("://", "").contains('/') -> base.substringBeforeLast('/') + "/" + refTrimmed
                 else -> base.trimEnd('/') + "/" + refTrimmed
             }
         }

@@ -1,6 +1,7 @@
 package com.lektvo.reader.domain.encoding
 
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
@@ -159,12 +160,17 @@ object EncodingDetector {
         if (text.isEmpty()) return 0.0
         var printable = 0
         for (ch in text) {
-            val ok = ch == '\n' || ch == '\r' || ch == '\t' ||
+            val ok = ch == '\n' || ch == '\r' || ch == '\t' || ch == '\uFEFF' ||
                 ch in ' '..'~' ||
                 isHanzi(ch) ||
                 ch in '\u3000'..'\u303F' ||
-                ch in '\uFF00'..'\uFF65' ||
-                ch in '\u2010'..'\u201F'
+                ch in '\u3040'..'\u30FF' || // 日文平假名/片假名
+                ch in '\uAC00'..'\uD7AF' || // 韩文音节
+                ch in '\u00A0'..'\u024F' || // 拉丁扩展（法/德/西/葡等）
+                ch in '\u0370'..'\u03FF' || // 希腊字母
+                ch in '\u0400'..'\u04FF' || // 西里尔字母
+                ch in '\u2000'..'\u206F' || // 常规标点（引号/破折号/省略号）
+                ch in '\uFF00'..'\uFF65'
             if (ok) printable++
         }
         return printable.toDouble() / text.length
@@ -202,18 +208,50 @@ object EncodingDetector {
         val decoder = Charset.forName(encoding.charsetName).newDecoder()
             .onMalformedInput(CodingErrorAction.REPLACE)
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
-        val text = decoder.decode(ByteBuffer.wrap(sample)).toString()
-        return stripBomChar(text)
+        val endOfInput = sample.size < SAMPLE_LIMIT
+        val inBuf = ByteBuffer.wrap(sample)
+        val outBuf = CharBuffer.allocate(sample.size + 4)
+        val sb = StringBuilder(sample.size)
+        while (true) {
+            outBuf.clear()
+            val result = decoder.decode(inBuf, outBuf, endOfInput)
+            outBuf.flip()
+            sb.append(outBuf)
+            if (result.isUnderflow) break
+        }
+        if (endOfInput) {
+            outBuf.clear()
+            decoder.flush(outBuf)
+            outBuf.flip()
+            sb.append(outBuf)
+        }
+        return stripBomChar(sb.toString())
     }
 
-    private fun strictlyDecodable(sample: ByteArray, encoding: TextEncoding): Boolean = try {
-        val decoder = Charset.forName(encoding.charsetName).newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        decoder.decode(ByteBuffer.wrap(sample))
-        true
-    } catch (_: Exception) {
-        false
+    private fun strictlyDecodable(sample: ByteArray, encoding: TextEncoding): Boolean {
+        return try {
+            val decoder = Charset.forName(encoding.charsetName).newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            // 样本达到 64KB 截断上限时，忽略末尾可能被截断的半个多字节字符
+            val endOfInput = sample.size < SAMPLE_LIMIT
+            val inBuf = ByteBuffer.wrap(sample)
+            val outBuf = CharBuffer.allocate(4096)
+            while (true) {
+                outBuf.clear()
+                val result = decoder.decode(inBuf, outBuf, endOfInput)
+                if (result.isMalformed || result.isUnmappable) return false
+                if (result.isUnderflow) break
+            }
+            if (endOfInput) {
+                outBuf.clear()
+                val flushResult = decoder.flush(outBuf)
+                if (flushResult.isMalformed || flushResult.isUnmappable) return false
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun stripBomChar(text: String): String =

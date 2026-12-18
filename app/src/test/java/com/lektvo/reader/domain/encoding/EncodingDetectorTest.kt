@@ -87,4 +87,20 @@ class EncodingDetectorTest {
             TextEncoding.manualList.map { it.displayName },
         )
     }
+
+    @Test
+    fun printableRatioSupportsNonCjkAndStrictDecodeSurvives64KbCut() {
+        val japanese = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。\n".repeat(20)
+        assertTrue(EncodingDetector.printableRatio(japanese.toByteArray(Charsets.UTF_8), TextEncoding.UTF8) > 0.95)
+        val russian = "Все счастливые семьи похожи друг на друга, каждая несчастливая семья несчастлива по-своему.\n".repeat(15)
+        assertTrue(EncodingDetector.printableRatio(russian.toByteArray(Charsets.UTF_8), TextEncoding.UTF8) > 0.95)
+
+        // 构造恰好在 64KB 边界截断 3 字节 UTF-8 汉字的样本，确认仍高置信度识别为 UTF-8
+        val padded = "a" + "山道雨夜青石板少年斗笠脚步未停。".repeat(2000)
+        val bytes = padded.toByteArray(Charsets.UTF_8)
+        assertTrue(bytes.size > EncodingDetector.SAMPLE_LIMIT)
+        val detection = EncodingDetector.detect(bytes)
+        assertEquals(TextEncoding.UTF8, detection.best)
+        assertEquals(EncodingConfidence.HIGH, detection.confidence)
+    }
 }

@@ -207,4 +207,23 @@ class HttpFetcherTest {
 
         assertTrue("并发峰值 $peak 超过上限 3", peak.get() <= 3)
     }
+
+    @Test
+    fun gbkHtmlWithoutCharsetHeaderDecodesAndPostInfersContentType() = runTest {
+        val html = "<html><head><meta charset=\"gbk\"></head><body>斗破苍穹</body></html>"
+        val gbkBytes = okio.Buffer().write(html.toByteArray(java.nio.charset.Charset.forName("GBK")))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody(gbkBytes))
+
+        val res = fetcher().fetch(FetchRequest(server.url("/gbk").toString()))
+        assertTrue("GBK 页面应正确解码，实际：${res.body}", res.body.contains("斗破苍穹"))
+
+        server.enqueue(MockResponse().setBody("ok"))
+        fetcher().fetch(FetchRequest(server.url("/post").toString(), method = "POST", body = "kw=斗破"))
+        server.takeRequest()
+        val postReq = server.takeRequest()
+        assertTrue(
+            "POST 缺省应带 form Content-Type，实际：${postReq.getHeader("Content-Type")}",
+            postReq.getHeader("Content-Type")?.startsWith("application/x-www-form-urlencoded") == true,
+        )
+    }
 }

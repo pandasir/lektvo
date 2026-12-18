@@ -153,7 +153,12 @@ class BookCacheManager(
                     cachedChapters = cachedCount,
                     characterHint = progress?.let { it.chapterUrl to it.charOffset },
                 )
-                nurture?.recordTocCheckSuccess(bookId, oldChapters, newChapters)
+                nurture?.recordTocCheckSuccess(
+                    bookId = bookId,
+                    oldChapters = oldChapters,
+                    newChapters = newChapters,
+                    bookCompleted = tocResult.completed,
+                )
 
                 val located = progress?.let {
                     ChapterLocator.locate(newChapters, it.chapterUrl, it.chapterOrdinal)

@@ -218,10 +218,11 @@ object RuleParser {
         val body = raw.substring(0, index).trim()
         val tokens = raw.substring(index).split("##").drop(1).toMutableList()
 
-        // 只有「奇数段且末段为空」才是 firstOnly 标记（`##a##b##`）；
-        // 偶数段时末段空是「替换为空 = 删除」（`##a##`）
+        // 只有「>= 3 段、奇数段且末段为空」才是 firstOnly 标记（`##a##b##`）；
+        // 偶数段时末段空是「替换为空 = 删除」（`##a##`）；
+        // 奇数段且末段非空（`##广告词`）同样表示单段删除管道。
         var firstOnlyLast = false
-        if (tokens.size % 2 == 1 && tokens.last().isEmpty()) {
+        if (tokens.size >= 3 && tokens.size % 2 == 1 && tokens.last().isEmpty()) {
             firstOnlyLast = true
             tokens.removeAt(tokens.lastIndex)
         }
@@ -231,6 +232,9 @@ object RuleParser {
         while (i + 1 < tokens.size) {
             pipes += RegexPipe(pattern = tokens[i], replacement = tokens[i + 1], firstOnly = false)
             i += 2
+        }
+        if (i < tokens.size && tokens[i].isNotEmpty()) {
+            pipes += RegexPipe(pattern = tokens[i], replacement = "", firstOnly = false)
         }
         if (firstOnlyLast && pipes.isNotEmpty()) {
             pipes[pipes.lastIndex] = pipes.last().copy(firstOnly = true)

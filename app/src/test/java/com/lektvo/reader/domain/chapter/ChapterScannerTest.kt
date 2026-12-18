@@ -192,4 +192,32 @@ class ChapterScannerTest {
         assertEquals(result.totalChars, source.count { it != '\n' })
         assertTrue(readChapter(file, result.chapters.last()).startsWith("第11章 风起"))
     }
+
+    @Test
+    fun stripsBomOnFirstChapterAndKeepsExactOffsetsWithMalformedBytes() {
+        val bomBook = "\uFEFF" + book(chapters = 10)
+        val bomFile = write(bomBook, TextEncoding.UTF8)
+        val bomResult = scan(bomFile, TextEncoding.UTF8)
+        assertEquals(10, bomResult.chapters.size)
+        assertEquals("第1章 风起", bomResult.chapters.first().title)
+
+        // 构造含非法 UTF-8 字节的章节文件，验证 ChunkCursor 不会发生字节偏移漂移
+        val malformed = File.createTempFile("lektvo-malformed", ".txt").also { tempFiles += it }
+        val baos = java.io.ByteArrayOutputStream()
+        for (i in 1..10) {
+            baos.write("第${i}章 风起\n\n".toByteArray(Charsets.UTF_8))
+            baos.write(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x80.toByte()))
+            baos.write(bodyLine.repeat(6).toByteArray(Charsets.UTF_8))
+        }
+        malformed.writeBytes(baos.toByteArray())
+        val malformedResult = scan(malformed, TextEncoding.UTF8)
+        assertEquals(10, malformedResult.chapters.size)
+        assertEquals(0L, malformedResult.chapters.first().byteStart)
+        malformedResult.chapters.forEachIndexed { idx, ch ->
+            assertTrue("第 ${idx} 章长度必须为正", ch.byteLength > 0)
+            val slice = readChapter(malformed, ch, TextEncoding.UTF8)
+            assertTrue("第 ${idx} 章偏移漂移，实际开头：${slice.take(20)}", slice.startsWith(ch.title))
+        }
+        assertEquals(malformed.length(), malformedResult.chapters.last().let { it.byteStart + it.byteLength })
+    }
 }

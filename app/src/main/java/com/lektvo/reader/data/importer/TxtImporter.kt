@@ -13,11 +13,15 @@ import com.lektvo.reader.domain.import.BookNameParser
 import com.lektvo.reader.domain.model.Book
 import com.lektvo.reader.domain.model.Chapter
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -50,19 +54,21 @@ class TxtImporter(
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
 
+        if (expectedSize != null && expectedSize > 0L && expectedSize > files.freeBytes()) {
+            throw ImportException(ImportFailure.OUT_OF_SPACE)
+        }
+
         try {
             open().use { input ->
                 target.outputStream().use { out ->
                     val buffer = ByteArray(COPY_BUFFER)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read <= 0) break
                         digest.update(buffer, 0, read)
                         out.write(buffer, 0, read)
                         written += read
-                        if (written > files.freeBytes()) {
-                            throw ImportException(ImportFailure.OUT_OF_SPACE)
-                        }
                         onStage(
                             ImportStage.COPYING,
                             if (expectedSize != null && expectedSize > 0) {
@@ -74,9 +80,19 @@ class TxtImporter(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            files.stagingDir(stagingId).deleteRecursively()
+            throw e
         } catch (e: ImportException) {
             files.stagingDir(stagingId).deleteRecursively()
             throw e
+        } catch (e: IOException) {
+            files.stagingDir(stagingId).deleteRecursively()
+            val msg = e.message.orEmpty()
+            val outOfSpace = msg.contains("ENOSPC", ignoreCase = true) ||
+                msg.contains("No space left", ignoreCase = true) ||
+                files.freeBytes() < COPY_BUFFER.toLong()
+            throw ImportException(if (outOfSpace) ImportFailure.OUT_OF_SPACE else ImportFailure.UNREADABLE, e)
         } catch (e: Exception) {
             files.stagingDir(stagingId).deleteRecursively()
             throw ImportException(ImportFailure.UNREADABLE, e)

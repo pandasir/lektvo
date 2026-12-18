@@ -6,6 +6,8 @@ import com.lektvo.reader.domain.source.RuleDefaults
 import com.lektvo.reader.domain.source.RuleParser
 import com.lektvo.reader.domain.source.TemplateExpander
 import com.lektvo.reader.domain.source.UrlTools
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -56,43 +58,45 @@ class RssEngine(private val fetcher: HttpFetcher) {
             mapOf("page" to page.toString(), "baseUrl" to source.url),
         )
         val response = fetcher.fetch(FetchRequest(target))
-        val document = Jsoup.parse(response.body, response.url)
-        val evaluator = HtmlEvaluator(document, rawBody = response.body)
+        return withContext(Dispatchers.Default) {
+            val document = Jsoup.parse(response.body, response.url)
+            val evaluator = HtmlEvaluator(document, rawBody = response.body)
 
-        val titleRule = RuleParser.parseValue(source.ruleTitle, RuleDefaults.TITLE)
-        val linkRule = RuleParser.parseValue(source.ruleLink, RuleDefaults.LINK)
-        val dateRule = source.rulePubDate?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.TITLE) }
-        val descRule = source.ruleDescription?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.CONTENT) }
-        val imageRule = source.ruleImage?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.LINK) }
+            val titleRule = RuleParser.parseValue(source.ruleTitle, RuleDefaults.TITLE)
+            val linkRule = RuleParser.parseValue(source.ruleLink, RuleDefaults.LINK)
+            val dateRule = source.rulePubDate?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.TITLE) }
+            val descRule = source.ruleDescription?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.CONTENT) }
+            val imageRule = source.ruleImage?.takeIf { it.isNotBlank() }?.let { RuleParser.parseValue(it, RuleDefaults.LINK) }
 
-        val items = evaluator.evaluateList(listRule).mapNotNull { element ->
-            val title = evaluator.evaluateValue(titleRule, element).trim()
-            val rawLink = evaluator.evaluateValue(linkRule, element).trim()
-            val link = if (rawLink.isEmpty()) "" else UrlTools.absolute(response.url, rawLink)
-            if (title.isEmpty() || link.isEmpty()) return@mapNotNull null
-            val rawImage = imageRule?.let { evaluator.evaluateValue(it, element).trim() }.orEmpty()
-            Article(
-                sourceId = source.url,
-                url = link,
-                title = title,
-                publishedAt = dateRule?.let { parseDate(evaluator.evaluateValue(it, element).trim()) },
-                summary = descRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
-                imageUrl = rawImage.takeIf { it.isNotEmpty() }?.let { UrlTools.absolute(response.url, it).ifEmpty { null } },
-                readAt = null,
-                fetchedAt = System.currentTimeMillis(),
-            )
+            val items = evaluator.evaluateList(listRule).mapNotNull { element ->
+                val title = evaluator.evaluateValue(titleRule, element).trim()
+                val rawLink = evaluator.evaluateValue(linkRule, element).trim()
+                val link = if (rawLink.isEmpty()) "" else UrlTools.absolute(response.url, rawLink)
+                if (title.isEmpty() || link.isEmpty()) return@mapNotNull null
+                val rawImage = imageRule?.let { evaluator.evaluateValue(it, element).trim() }.orEmpty()
+                Article(
+                    sourceId = source.url,
+                    url = link,
+                    title = title,
+                    publishedAt = dateRule?.let { parseDate(evaluator.evaluateValue(it, element).trim()) },
+                    summary = descRule?.let { evaluator.evaluateValue(it, element).trim().ifEmpty { null } },
+                    imageUrl = rawImage.takeIf { it.isNotEmpty() }?.let { UrlTools.absolute(response.url, it).ifEmpty { null } },
+                    readAt = null,
+                    fetchedAt = System.currentTimeMillis(),
+                )
+            }
+
+            val nextUrl = source.ruleNextPage
+                ?.takeIf { it.isNotBlank() }
+                ?.let { RuleParser.parseValue(it, RuleDefaults.LINK) }
+                // 下一页链接通常在列表容器之外，必须在整页作用域里取
+                ?.let { evaluator.evaluateValue(it).trim() }
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { UrlTools.absolute(response.url, it) }
+                ?.takeIf { it.startsWith("http") && it != response.url }
+
+            RssPage(items, nextUrl)
         }
-
-        val nextUrl = source.ruleNextPage
-            ?.takeIf { it.isNotBlank() }
-            ?.let { RuleParser.parseValue(it, RuleDefaults.LINK) }
-            // 下一页链接通常在列表容器之外，必须在整页作用域里取
-            ?.let { evaluator.evaluateValue(it).trim() }
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { UrlTools.absolute(response.url, it) }
-            ?.takeIf { it.startsWith("http") && it != response.url }
-
-        return RssPage(items, nextUrl)
     }
 
     /**
@@ -105,11 +109,13 @@ class RssEngine(private val fetcher: HttpFetcher) {
         if (source.ruleContent.isNullOrBlank()) return null
 
         val response = fetcher.fetch(FetchRequest(articleUrl))
-        val document = Jsoup.parse(response.body, response.url)
-        val evaluator = HtmlEvaluator(document, rawBody = response.body)
-        val raw = evaluator.evaluateValue(rule)
-        val cleaned = ContentCleaner.clean(raw)
-        return cleaned.takeIf { !ContentCleaner.tooShort(it, minChars = 10) }
+        return withContext(Dispatchers.Default) {
+            val document = Jsoup.parse(response.body, response.url)
+            val evaluator = HtmlEvaluator(document, rawBody = response.body)
+            val raw = evaluator.evaluateValue(rule)
+            val cleaned = ContentCleaner.clean(raw)
+            cleaned.takeIf { !ContentCleaner.tooShort(it, minChars = 10) }
+        }
     }
 
     /** 发布时间解析：源里什么格式都有，解析不出来就不显示，绝不因为日期搞坏列表。 */
@@ -119,16 +125,19 @@ class RssEngine(private val fetcher: HttpFetcher) {
         text.toLongOrNull()?.let { value ->
             return if (value in 1_000_000_000L..4_000_000_000L) value * 1000 else value
         }
-        val patterns = listOf(
-            "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd",
-            "yyyy/MM/dd HH:mm", "yyyy/MM/dd", "yyyy年MM月dd日",
-        )
-        patterns.forEach { pattern ->
+        DATE_PATTERNS.forEach { pattern ->
             runCatching {
                 val format = SimpleDateFormat(pattern, Locale.CHINA)
                 format.parse(text)?.time
             }.getOrNull()?.let { return it }
         }
         return null
+    }
+
+    private companion object {
+        val DATE_PATTERNS = listOf(
+            "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd",
+            "yyyy/MM/dd HH:mm", "yyyy/MM/dd", "yyyy年MM月dd日",
+        )
     }
 }

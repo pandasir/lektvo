@@ -76,10 +76,38 @@ data class ReaderUiState(
         get() {
             if (paginated == null) return 0f
             val total = book?.totalChars ?: 0
-            if (total > 0) {
-                val before = chapters.take(chapterIndex).sumOf { it.charCount }
-                val within = currentSourceOffset()
-                return ((before + within).toFloat() / total).coerceIn(0f, 1f)
+            if (total > 0 && chapters.isNotEmpty()) {
+                val within = currentSourceOffset().toLong()
+                val before = if (book?.isRemote == true) {
+                    var knownTotal = 0L
+                    var unknownTotal = 0
+                    var knownBefore = 0L
+                    var unknownBefore = 0
+                    for (i in chapters.indices) {
+                        val c = chapters[i].charCount
+                        if (c > 0) {
+                            knownTotal += c
+                            if (i < chapterIndex) knownBefore += c
+                        } else {
+                            unknownTotal++
+                            if (i < chapterIndex) unknownBefore++
+                        }
+                    }
+                    val avg = if (unknownTotal > 0) {
+                        ((total.toLong() - knownTotal).coerceAtLeast(0L) / unknownTotal)
+                            .takeIf { it > 0L }
+                            ?: (total.toLong() / chapters.size.coerceAtLeast(1))
+                    } else {
+                        0L
+                    }
+                    knownBefore + unknownBefore * avg
+                } else {
+                    var sum = 0L
+                    val limit = chapterIndex.coerceIn(0, chapters.size)
+                    for (i in 0 until limit) sum += chapters[i].charCount
+                    sum
+                }
+                return ((before + within).toFloat() / total.toFloat()).coerceIn(0f, 1f)
             }
             if (chapters.isEmpty()) return 0f
             val inChapter = if (settings.flipMode == FlipMode.SCROLL) {
@@ -171,6 +199,8 @@ class ReaderViewModel private constructor(
     private val progressWrites = Mutex()
     private var completionJob: Job? = null
     private var loadToken = 0
+    private var pendingSettingsWrites = 0
+    private var explicitJumpApplied = false
     private data class PendingLoad(val index: Int, val offset: Int, val verifiedText: String?)
     private var pendingLoad: PendingLoad? = null
 
@@ -233,7 +263,7 @@ class ReaderViewModel private constructor(
                 }
             }
             container.books.touch(bookId)
-            if (chapters.isNotEmpty()) {
+            if (chapters.isNotEmpty() && !explicitJumpApplied) {
                 loadChapter(
                     index = _state.value.chapterIndex,
                     targetSourceOffset = progress?.charOffset ?: 0,
@@ -242,15 +272,8 @@ class ReaderViewModel private constructor(
         }
         viewModelScope.launch {
             container.settings.readerSettings.collect { settings ->
-                val current = _state.value
-                if (current.settings == settings) return@collect
-                val target = restoreTarget()
-                val changedLayout = current.settings.configHash() != settings.configHash() ||
-                    current.settings.flipMode != settings.flipMode
-                _state.update { it.copy(settings = settings) }
-                if (changedLayout && viewportWidth > 0 && current.chapters.isNotEmpty()) {
-                    reloadLayout(target)
-                }
+                if (pendingSettingsWrites > 0) return@collect
+                applySettingsInMemory(settings)
             }
         }
     }
@@ -749,11 +772,10 @@ class ReaderViewModel private constructor(
 
     fun jumpToChapter(ordinal: Int) {
         // 进度由 loadChapter 排完版后落库；这里立刻存的话写的还是跳之前的章节
-        _state.update { it.copy(tocOpen = false) }
-        if (viewportWidth <= 0) {
-            _state.update { it.copy(chapterIndex = ordinal) }
-            pendingSourceOffset = 0
-        } else loadChapter(ordinal, 0)
+        explicitJumpApplied = true
+        pendingSourceOffset = 0
+        _state.update { it.copy(tocOpen = false, chapterIndex = ordinal) }
+        loadChapter(ordinal, 0)
     }
 
     /** 从头阅读：回到第一章首页。 */
@@ -775,8 +797,33 @@ class ReaderViewModel private constructor(
 
 
 
+    private fun applySettingsInMemory(next: ReaderSettings) {
+        val current = _state.value
+        if (current.settings == next) return
+        val target = restoreTarget()
+        val changedLayout = current.settings.configHash() != next.configHash() ||
+            current.settings.flipMode != next.flipMode
+        _state.update { it.copy(settings = next) }
+        if (changedLayout && viewportWidth > 0 && current.chapters.isNotEmpty()) {
+            reloadLayout(target)
+        }
+    }
+
+    /** 仅更新内存态供滑块实时预览，不触发 DataStore 落盘。 */
+    fun previewSettings(transform: (ReaderSettings) -> ReaderSettings) {
+        applySettingsInMemory(transform(_state.value.settings))
+    }
+
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
-        viewModelScope.launch { container.settings.updateReaderSettings(transform) }
+        applySettingsInMemory(transform(_state.value.settings))
+        pendingSettingsWrites++
+        viewModelScope.launch {
+            try {
+                container.settings.updateReaderSettings(transform)
+            } finally {
+                pendingSettingsWrites--
+            }
+        }
     }
 
     fun setTheme(theme: ReaderTheme) = updateSettings { it.copy(theme = theme) }
@@ -787,13 +834,21 @@ class ReaderViewModel private constructor(
         it.copy(fontSizeSp = size.coerceIn(ReaderSettings.MIN_FONT_SIZE, ReaderSettings.MAX_FONT_SIZE))
     }
 
+    fun previewLineSpacing(value: Float) = previewSettings { it.copy(lineSpacingMultiplier = value) }
+
     fun setLineSpacing(value: Float) = updateSettings { it.copy(lineSpacingMultiplier = value) }
 
+    fun previewParagraphSpacing(value: Float) = previewSettings { it.copy(paragraphSpacingDp = value) }
+
     fun setParagraphSpacing(value: Float) = updateSettings { it.copy(paragraphSpacingDp = value) }
+
+    fun previewHorizontalPadding(value: Float) = previewSettings { it.copy(horizontalPaddingDp = value) }
 
     fun setHorizontalPadding(value: Float) = updateSettings { it.copy(horizontalPaddingDp = value) }
 
     fun setIndent(value: Int) = updateSettings { it.copy(indentChars = value) }
+
+    fun previewBrightness(value: Float) = previewSettings { it.copy(brightness = value) }
 
     fun setBrightness(value: Float) = updateSettings { it.copy(brightness = value) }
 

@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lektvo.reader.data.AppearanceMode
+import com.lektvo.reader.data.nurture.AndroidNurtureNotifier
 import com.lektvo.reader.ui.common.LocalAppContainer
 import com.lektvo.reader.ui.common.theme.LektvoTheme
 import com.lektvo.reader.ui.navigation.LektvoNavHost
@@ -47,12 +48,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val data = intent?.data?.toString() ?: return
-        (application as LektvoApp).container.offerLegadoLink(data)
+        val container = (application as LektvoApp).container
+        val nurtureBookId = intent?.getStringExtra(AndroidNurtureNotifier.EXTRA_NURTURE_BOOK_ID)
+        if (!nurtureBookId.isNullOrBlank()) {
+            container.offerOpenBook(nurtureBookId)
+        }
+        val data = intent?.data?.toString()
+        if (data != null) {
+            container.offerLegadoLink(data)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (VolumeKeys.handle(keyCode)) return true
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (VolumeKeys.shouldConsume(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
     }
 }

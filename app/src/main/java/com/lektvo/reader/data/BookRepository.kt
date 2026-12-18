@@ -111,12 +111,17 @@ class BookRepository(
      */
     suspend fun recordChapterCached(bookId: String, ordinal: Int, charCount: Int) {
         db.withTransaction {
+            val prevChapter = chapterDao.find(bookId, ordinal) ?: return@withTransaction
+            val book = bookDao.findById(bookId) ?: return@withTransaction
             chapterDao.updateCharCount(bookId, ordinal, charCount)
-            bookDao.incrementCachedChapters(bookId)
 
             val knownChars = chapterDao.knownChars(bookId)
             val knownCount = chapterDao.knownCount(bookId)
-            val book = bookDao.findById(bookId) ?: return@withTransaction
+            val shouldIncrement = prevChapter.charCount <= 0 || book.cachedChapters < knownCount
+            if (shouldIncrement && book.cachedChapters < book.chapterCount) {
+                val updatedCached = (book.cachedChapters + 1).coerceAtMost(book.chapterCount)
+                bookDao.updateCachedChapters(bookId, updatedCached)
+            }
             if (knownCount <= 0) return@withTransaction
             val average = knownChars / knownCount
             val unknown = (book.chapterCount - knownCount).coerceAtLeast(0)
@@ -155,9 +160,10 @@ class BookRepository(
             val unknown = (chapters.size - knownCount).coerceAtLeast(0)
             val estimatedTotal = knownChars + unknown * average
 
-            bookDao.findById(bookId)?.let { existing ->
+            val existing = bookDao.findById(bookId)
+            existing?.let {
                 bookDao.update(
-                    existing.copy(
+                    it.copy(
                         chapterCount = chapters.size,
                         totalChars = estimatedTotal,
                         cachedChapters = cachedChapters,
@@ -172,7 +178,7 @@ class BookRepository(
                     savedOrdinal = previous.chapterOrdinal,
                 )
                 val offset = characterHint?.second ?: previous.charOffset
-                val before = chapterDao.charsBefore(bookId, index)
+                val before = estimatedCharsBefore(bookId, existing?.sourceId != null, index)
                 progressDao.upsert(
                     previous.copy(
                         chapterOrdinal = index,
@@ -243,8 +249,8 @@ class BookRepository(
         charOffset: Int,
         chapterUrl: String? = null,
     ) = db.withTransaction {
-        if (bookDao.findById(bookId) == null) return@withTransaction
-        val before = chapterDao.charsBefore(bookId, chapterOrdinal)
+        val book = bookDao.findById(bookId) ?: return@withTransaction
+        val before = estimatedCharsBefore(bookId, book.sourceId != null, chapterOrdinal)
         progressDao.upsert(
             ReadingProgress(
                 bookId = bookId,
@@ -255,5 +261,22 @@ class BookRepository(
                 chapterUrl = chapterUrl,
             ).toEntity(),
         )
+    }
+
+    /**
+     * 计算第 [ordinal] 章之前的累计字数：
+     * 本地书直接累加实际字数；网络书未缓存章按已知章均字数补齐，与 [recordChapterCached] 全书估算口径一致。
+     */
+    private suspend fun estimatedCharsBefore(bookId: String, isRemote: Boolean, ordinal: Int): Int {
+        val knownBefore = chapterDao.charsBefore(bookId, ordinal)
+        if (!isRemote) return knownBefore
+        val unknownBefore = chapterDao.unknownCountBefore(bookId, ordinal)
+        if (unknownBefore <= 0) return knownBefore
+        val knownCount = chapterDao.knownCount(bookId)
+        if (knownCount <= 0) return knownBefore
+        val average = chapterDao.knownChars(bookId) / knownCount
+        return (knownBefore.toLong() + unknownBefore.toLong() * average.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     }
 }

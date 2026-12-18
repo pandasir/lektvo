@@ -8,6 +8,12 @@ object VolumeKeys {
     var onVolumeDown: (() -> Unit)? = null
     var onVolumeUp: (() -> Unit)? = null
 
+    fun shouldConsume(keyCode: Int): Boolean = when (keyCode) {
+        android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> onVolumeDown != null
+        android.view.KeyEvent.KEYCODE_VOLUME_UP -> onVolumeUp != null
+        else -> false
+    }
+
     fun handle(keyCode: Int): Boolean {
         if (keyCode != android.view.KeyEvent.KEYCODE_VOLUME_DOWN &&
             keyCode != android.view.KeyEvent.KEYCODE_VOLUME_UP

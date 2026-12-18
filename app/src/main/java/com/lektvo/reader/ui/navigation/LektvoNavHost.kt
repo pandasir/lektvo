@@ -101,6 +101,7 @@ fun LektvoNavHost() {
     val navController = rememberNavController()
     val container = LocalAppContainer.current
     val legadoLink by container.legadoLink.collectAsStateWithLifecycle()
+    val openBookId by container.openBookId.collectAsStateWithLifecycle()
 
     // 一键导入链接：进入导入页并带上原始链接，消费后清空，避免返回时重复弹入
     LaunchedEffect(legadoLink) {
@@ -108,6 +109,15 @@ fun LektvoNavHost() {
         if (link != null) {
             navController.navigate(Routes.sourceImport(link)) { launchSingleTop = true }
             container.consumeLegadoLink()
+        }
+    }
+
+    // 养书达标通知点击跳转：直达对应书籍的前情回顾页
+    LaunchedEffect(openBookId) {
+        val bookId = openBookId
+        if (bookId != null) {
+            navController.navigate(Routes.recap(bookId)) { launchSingleTop = true }
+            container.consumeOpenBook()
         }
     }
 
@@ -338,10 +348,19 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         composable(Routes.MEMORY) { GlobalMemoryScreen(onBack = { navController.navigate(Routes.SHELF) }, onOpenBook = { navController.navigate(Routes.reader(it)) }) }
         composable(Routes.RECAP, arguments = listOf(navArgument("bookId") { type = NavType.StringType })) { entry ->
             val id = entry.arguments?.getString("bookId").orEmpty()
-            ReadingRecapScreen(id, onBack = { navController.popBackStack() }, onContinue = { navController.navigate(Routes.reader(id)) }, onOpenMemory = { navController.navigate("details/$id") }, onOpen = { bookId, chapter ->
-                navController.navigate(Routes.reader(bookId))
-                navController.currentBackStackEntry?.savedStateHandle?.set("jump", chapter)
-            })
+            ReadingRecapScreen(
+                bookId = id,
+                onBack = { navController.popBackStack() },
+                onContinue = { navController.navigate(Routes.reader(id)) },
+                onOpenMemory = {
+                    navController.navigate("details/$id")
+                    navController.currentBackStackEntry?.savedStateHandle?.set("openMemory", true)
+                },
+                onOpen = { bookId, chapter ->
+                    navController.navigate(Routes.reader(bookId))
+                    navController.currentBackStackEntry?.savedStateHandle?.set("jump", chapter)
+                },
+            )
         }
         composable(Routes.SUBSCRIPTIONS) {
             SubscriptionsScreen(
@@ -352,6 +371,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         }
         composable(Routes.DETAIL) { entry ->
             val id = entry.arguments?.getString("bookId").orEmpty()
+            val openMemory by entry.savedStateHandle.getStateFlow("openMemory", false).collectAsStateWithLifecycle()
             com.lektvo.reader.ui.common.BookDetails(
                 id = id,
                 onBack = { navController.popBackStack() },
@@ -371,6 +391,8 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 },
                 onRecap = { navController.navigate(Routes.recap(id)) },
                 onOpenKeepsake = { round -> navController.navigate(Routes.keepsake(id, round)) },
+                openMemory = openMemory,
+                onMemoryOpened = { entry.savedStateHandle["openMemory"] = false },
                 onRead = { chapter ->
                     val previous = navController.previousBackStackEntry
                     navController.popBackStack()

@@ -39,4 +39,8 @@ interface ChapterDao {
     /** 第 ordinal 章之前的累计字数，用于把「章内偏移」折算成全书百分比。 */
     @Query("SELECT COALESCE(SUM(charCount), 0) FROM chapter WHERE bookId = :bookId AND ordinal < :ordinal")
     suspend fun charsBefore(bookId: String, ordinal: Int): Int
+
+    /** 第 ordinal 章之前尚未缓存（字数未知）的章节数，用于网络书进度估算。 */
+    @Query("SELECT COUNT(*) FROM chapter WHERE bookId = :bookId AND ordinal < :ordinal AND charCount <= 0")
+    suspend fun unknownCountBefore(bookId: String, ordinal: Int): Int
 }

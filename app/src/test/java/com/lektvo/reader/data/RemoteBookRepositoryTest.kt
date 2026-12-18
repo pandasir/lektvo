@@ -203,4 +203,33 @@ class RemoteBookRepositoryTest {
         assertEquals(2, updated.cachedChapters)
         assertEquals(3000, updated.totalChars)
     }
+
+    @Test
+    fun jumpingToUncachedRemoteChapterEstimatesNonZeroProgress() = runTest {
+        seedSource()
+        val total = 1646
+        val book = remoteBook("b-jump").copy(chapterCount = total, totalChars = 0)
+        val chapters = (0 until total).map { index ->
+            Chapter(
+                bookId = "b-jump",
+                ordinal = index,
+                title = "第${index + 1}章",
+                byteStart = -1,
+                byteLength = -1,
+                charCount = 0,
+                remoteUrl = "https://source.example/book/jump/$index",
+            )
+        }
+        repo.insertRemoteBook(book, chapters)
+
+        // 仅缓存前 3 章，每章 3200 字
+        repeat(3) { index -> repo.recordChapterCached("b-jump", index, 3200) }
+        val updatedBook = repo.find("b-jump")!!
+
+        // 跳到第 278 章（ordinal 277，前序大多数章节尚未缓存）
+        repo.saveProgress("b-jump", 277, 0, chapters[277].remoteUrl)
+        val savedProgress = repo.progress("b-jump")!!
+        val shelfPercent = com.lektvo.reader.domain.model.ShelfItem(updatedBook, savedProgress).percent
+        assertTrue("远程书跳章百分比应接近 16.8%，实际 $shelfPercent", shelfPercent in 0.16f..0.18f)
+    }
 }

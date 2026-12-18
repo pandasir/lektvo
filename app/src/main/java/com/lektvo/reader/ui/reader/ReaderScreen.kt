@@ -3,9 +3,13 @@ package com.lektvo.reader.ui.reader
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.text.font.FontWeight
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -14,6 +18,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.TextButton
 import com.lektvo.reader.domain.reader.LayoutPreset
 import com.lektvo.reader.domain.reader.ReaderFont
+import com.lektvo.reader.domain.reader.displayRange
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -46,6 +51,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -541,8 +547,29 @@ fun ReaderScreen(
                 val selected = selection
                 if (selected != null && layout != null && !panelOpen) {
                     val excerpt = layout.sourceText.substring(selected.start, selected.end)
+                    val placeAtBottom = remember(selected, layout, state.settings.flipMode, state.paginated, selectionPage, state.pageIndex, scrollSample) {
+                        if (state.settings.flipMode == FlipMode.SCROLL) {
+                            val vis = scrollSample?.second
+                            vis != null && vis.end > vis.start && (selected.start - vis.start) < (vis.end - vis.start) * 0.42f
+                        } else {
+                            val activePage = state.paginated?.pages?.getOrNull(selectionPage ?: state.pageIndex)
+                            val displayStart = layout.displayRange(selected)?.first
+                            if (activePage != null && displayStart != null) {
+                                val firstLine = layout.layout.getLineForOffset(displayStart)
+                                val pageLines = (activePage.endLine - activePage.startLine).coerceAtLeast(1)
+                                (firstLine - activePage.startLine) < pageLines * 0.35f
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                    val toolbarModifier = if (placeAtBottom) {
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp, start = 16.dp, end = 16.dp)
+                    } else {
+                        Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                    }
                     androidx.compose.material3.Surface(
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                        modifier = toolbarModifier,
                         shape = RoundedCornerShape(24.dp),
                         color = palette.surface,
                         shadowElevation = 6.dp,
@@ -820,14 +847,36 @@ private fun PageFooter(
 ) {
     val context = LocalContext.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var battery by remember(context) { mutableIntStateOf(batteryPercent(context)) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000)
             now = System.currentTimeMillis()
+            battery = batteryPercent(context)
         }
     }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                battery = if (level >= 0 && scale > 0) {
+                    ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                } else {
+                    batteryPercent(ctx)
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val sticky = runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.getOrNull()
+        if (sticky != null) {
+            receiver.onReceive(context, sticky)
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
     val timeText = remember(now) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)) }
-    val battery = remember { batteryPercent(context) }
 
     val centerText = if (state.settings.flipMode == FlipMode.SCROLL) {
         "第 ${state.chapterIndex + 1}/${state.chapters.size} 章"
@@ -1032,6 +1081,18 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     }
 }
 
+// Canvas 绘制总在主线程执行，复用 Paint 避免翻页动画期间逐帧分配。
+private val chapterSealStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    color = 0xffb85442.toInt()
+    strokeWidth = .7f
+    textAlign = android.graphics.Paint.Align.CENTER
+}
+private val chapterSealTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    color = android.graphics.Color.WHITE
+    textSize = 13f
+    textAlign = android.graphics.Paint.Align.CENTER
+}
+
 private fun Paginated.drawChapter(canvas: android.graphics.Canvas) {
     layout.draw(canvas)
     val center = chapter.sealCenter ?: return
@@ -1040,17 +1101,10 @@ private fun Paginated.drawChapter(canvas: android.graphics.Canvas) {
     canvas.save()
     canvas.translate(x, center)
     canvas.scale(unit, unit)
-    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffb85442.toInt()
-        strokeWidth = .7f
-        textAlign = android.graphics.Paint.Align.CENTER
-    }
-    canvas.drawLine(-62f, 0f, -19f, 0f, paint)
-    canvas.drawLine(19f, 0f, 62f, 0f, paint)
-    canvas.drawRoundRect(-9f, -9f, 9f, 9f, 2f, 2f, paint)
-    paint.color = android.graphics.Color.WHITE
-    paint.textSize = 13f
-    canvas.drawText("卷", 0f, 5f, paint)
+    canvas.drawLine(-62f, 0f, -19f, 0f, chapterSealStrokePaint)
+    canvas.drawLine(19f, 0f, 62f, 0f, chapterSealStrokePaint)
+    canvas.drawRoundRect(-9f, -9f, 9f, 9f, 2f, 2f, chapterSealStrokePaint)
+    canvas.drawText("卷", 0f, 5f, chapterSealTextPaint)
     canvas.restore()
 }
 
@@ -1070,7 +1124,14 @@ private fun ScrollReader(
     onTap: (Offset, Int) -> Unit,
     onVisible: (Paginated, TextRange?) -> Unit,
 ) {
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.chapterIndex.coerceAtLeast(0))
+    val windowStart = (state.chapterIndex - 1).coerceAtLeast(0)
+    val windowEnd = (state.chapterIndex + 1).coerceAtMost(state.chapters.lastIndex)
+    val windowIndices = remember(windowStart, windowEnd, state.chapters.size) {
+        if (state.chapters.isEmpty()) emptyList() else (windowStart..windowEnd).toList()
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (state.chapterIndex - windowStart).coerceAtLeast(0),
+    )
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val topPaddingPx = with(density) { state.settings.verticalPaddingDp.dp.toPx() }
@@ -1082,6 +1143,7 @@ private fun ScrollReader(
     var restoredPosition by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     val currentState by rememberUpdatedState(state)
+    val currentWindowIndices by rememberUpdatedState(windowIndices)
     val currentOnPastStart by rememberUpdatedState(onPastStart)
     val currentOnNearEnd by rememberUpdatedState(onNearEnd)
     val currentOnScrollPosition by rememberUpdatedState(onScrollPosition)
@@ -1127,6 +1189,7 @@ private fun ScrollReader(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewportPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
+        val currentViewportPx by rememberUpdatedState(viewportPx)
 
         // 显式跳转（打开书、目录跳章、修改排版/旋转、恢复进度）时精确定位；
         // 用户自然滚过章界时不递增 scrollJumpVersion，绝不打断滚动惯性。
@@ -1134,6 +1197,7 @@ private fun ScrollReader(
             if (viewportPx <= 0f || state.chapters.isEmpty()) return@LaunchedEffect
             if (restoredVersion == state.scrollJumpVersion) return@LaunchedEffect
             val targetIndex = state.chapterIndex.coerceIn(0, state.chapters.lastIndex)
+            val targetListIndex = currentWindowIndices.indexOf(targetIndex).coerceAtLeast(0)
             val targetPaginated = state.scrollChapters[targetIndex] ?: paginated
             val chapterEnd = targetPaginated.displayText.sourceOf(targetPaginated.displayText.text.length)
             val goToBottom = state.scrollSourceOffset > chapterEnd
@@ -1149,11 +1213,11 @@ private fun ScrollReader(
                     (targetPaginated.layout.getLineTop(line).toFloat() + topPaddingPx).toInt().coerceAtLeast(0)
                 }
             }
-            listState.scrollToItem(targetIndex, offsetPx)
+            listState.scrollToItem(targetListIndex, offsetPx)
             restoredPosition = if (goToBottom) {
                 null
             } else {
-                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                targetIndex to listState.firstVisibleItemScrollOffset
             }
             restoredVersion = state.scrollJumpVersion
         }
@@ -1167,9 +1231,11 @@ private fun ScrollReader(
             val prevPaginated = state.scrollChapters[prevIndex]
             val nowLoaded = prevPaginated != null
             if (!prevWasLoaded && nowLoaded && viewportPx > 0f) {
-                if (listState.firstVisibleItemIndex == prevIndex && listState.firstVisibleItemScrollOffset < 100) {
+                val firstChapterKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? Int
+                val prevListIndex = currentWindowIndices.indexOf(prevIndex)
+                if (firstChapterKey == prevIndex && prevListIndex >= 0 && listState.firstVisibleItemScrollOffset < 100) {
                     val itemHeight = topPaddingPx + prevPaginated!!.layoutHeight + chapterGapPx
-                    listState.scrollToItem(prevIndex, (itemHeight - viewportPx).toInt().coerceAtLeast(0))
+                    listState.scrollToItem(prevListIndex, (itemHeight - viewportPx).toInt().coerceAtLeast(0))
                 }
             }
             prevWasLoaded = nowLoaded
@@ -1180,18 +1246,28 @@ private fun ScrollReader(
             if (selection != null) return@LaunchedEffect
             snapshotFlow {
                 val layoutInfo = listState.layoutInfo
-                val firstIdx = listState.firstVisibleItemIndex
                 val firstOff = listState.firstVisibleItemScrollOffset
-                Triple(firstIdx, firstOff, layoutInfo.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) })
-            }.collect { (firstIdx, firstOff, visible) ->
+                val visible = layoutInfo.visibleItemsInfo.map { Triple(it.key as? Int ?: -1, it.offset, it.size) }
+                val firstChapterKey = visible.firstOrNull()?.first ?: -1
+                Triple(firstChapterKey, firstOff, visible)
+            }.collect { (firstChapterKey, firstOff, visible) ->
                 val latest = currentState
                 if (restoredVersion != latest.scrollJumpVersion) return@collect
-                if (restoredPosition == (firstIdx to firstOff)) return@collect
+                if (restoredPosition == (firstChapterKey to firstOff)) return@collect
                 restoredPosition = null
-                val switchThreshold = (chapterGapPx / 2f).toInt()
-                val topItem = visible.firstOrNull { (idx, off, sz) ->
-                    idx in latest.scrollChapters && off + sz > switchThreshold
-                } ?: visible.firstOrNull { (idx, _, _) -> idx in latest.scrollChapters } ?: return@collect
+                // 视口上 35% 作为主阅读参考线：下一章占据超过 65% 视口时立即切换页脚章号，消除滞后感
+                val switchThreshold = (currentViewportPx * 0.35f).toInt().coerceAtLeast((chapterGapPx / 2f).toInt())
+                var topItem = visible.firstOrNull { (chIdx, off, sz) ->
+                    chIdx in latest.scrollChapters && off + sz > switchThreshold
+                } ?: visible.firstOrNull { (chIdx, _, _) -> chIdx in latest.scrollChapters } ?: return@collect
+                // 保证切换后的窗口 [chapterIndex-1..chapterIndex+1] 仍包含当前首可见章，防止首项被移除引起跳动
+                if (firstChapterKey >= 0 && topItem.first > firstChapterKey + 1) {
+                    topItem = visible.firstOrNull { (chIdx, _, _) ->
+                        chIdx == firstChapterKey + 1 && chIdx in latest.scrollChapters
+                    } ?: visible.firstOrNull { (chIdx, _, _) ->
+                        chIdx == firstChapterKey && chIdx in latest.scrollChapters
+                    } ?: topItem
+                }
                 val itemPaginated = latest.scrollChapters[topItem.first] ?: return@collect
                 val offsetPx = (-topItem.second - topPaddingPx).coerceAtLeast(0f)
                 val line = itemPaginated.layout.getLineForVertical(offsetPx.toInt())
@@ -1214,7 +1290,7 @@ private fun ScrollReader(
                 onVisible(paginated, null)
                 return@LaunchedEffect
             }
-            val itemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == state.chapterIndex }
+            val itemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == state.chapterIndex }
             if (itemInfo == null) {
                 onVisible(paginated, null)
                 return@LaunchedEffect
@@ -1232,7 +1308,8 @@ private fun ScrollReader(
                     if (restoredVersion != latest.scrollJumpVersion) return@launch
                     val step = (paginated.pageHeight * 0.92f).coerceAtLeast(1f)
                     if (!forward) {
-                        val atChapterTop = listState.firstVisibleItemIndex == latest.chapterIndex &&
+                        val firstKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? Int
+                        val atChapterTop = firstKey == latest.chapterIndex &&
                             listState.firstVisibleItemScrollOffset <= 2
                         val prevReady = (latest.chapterIndex - 1) in latest.scrollChapters
                         if (atChapterTop && !prevReady) {
@@ -1262,7 +1339,7 @@ private fun ScrollReader(
                 .nestedScroll(boundaryScroll),
         ) {
             items(
-                count = state.chapters.size,
+                items = windowIndices,
                 key = { it },
             ) { index ->
                 val itemPaginated = state.scrollChapters[index]
@@ -1303,7 +1380,7 @@ private fun ScrollReader(
                                         left = 0f,
                                         onEdge = { point, _ ->
                                             val itemOffset = listState.layoutInfo.visibleItemsInfo
-                                                .firstOrNull { it.index == index }?.offset ?: 0
+                                                .firstOrNull { it.key == index }?.offset ?: 0
                                             val relativeY = point.y + topPaddingPx + itemOffset
                                             val edge = 20.dp.value * itemPaginated.chapter.density
                                             val delta = when {
@@ -1320,7 +1397,7 @@ private fun ScrollReader(
                                 val viewport = if (viewportPx > 0f) viewportPx else size.height
                                 val margin = viewport / 4f
                                 val itemOffset = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.index == index }?.offset?.toFloat() ?: 0f
+                                    .firstOrNull { it.key == index }?.offset?.toFloat() ?: 0f
                                 val canvasTopInViewport = itemOffset + topPaddingPx
                                 val visibleTop = (-canvasTopInViewport - margin).coerceAtLeast(0f)
                                 val visibleBottom = (viewport - canvasTopInViewport + margin).coerceAtMost(size.height)
@@ -1334,21 +1411,6 @@ private fun ScrollReader(
                                 }
                             }
                             Spacer(Modifier.height(chapterGapDp + trailingTailDp))
-                        }
-                    }
-
-                    index in state.scrollLoadingChapters -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(72.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (index > state.chapterIndex) "正在加载下一章…" else "正在加载上一章…",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.secondary,
-                            )
                         }
                     }
 
@@ -1368,7 +1430,18 @@ private fun ScrollReader(
                     }
 
                     else -> {
-                        Spacer(Modifier.fillMaxWidth().height(1.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(72.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (index > state.chapterIndex) "正在加载下一章…" else "正在加载上一章…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondary,
+                            )
+                        }
                     }
                 }
             }
@@ -1673,14 +1746,24 @@ private fun TocOverlay(
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            kotlinx.coroutines.delay(120)
+            debouncedQuery = query
+        }
+    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val entries: List<Pair<Int, Chapter>> = remember(state.chapters, query) {
-        if (query.isBlank()) {
+    val entries: List<Pair<Int, Chapter>> = remember(state.chapters, debouncedQuery) {
+        if (debouncedQuery.isBlank()) {
             state.chapters.mapIndexed { index, chapter -> index to chapter }
         } else {
-            state.chapters.mapIndexed { index, chapter -> index to chapter }
-                .filter { it.second.title.contains(query, ignoreCase = true) }
+            state.chapters.mapIndexedNotNull { index, chapter ->
+                if (chapter.title.contains(debouncedQuery, ignoreCase = true)) index to chapter else null
+            }
         }
     }
 
@@ -1778,7 +1861,7 @@ private fun TocOverlay(
                 } else {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(entries) { _, (index, chapter) ->
+                            itemsIndexed(entries, key = { _, (index, _) -> index }) { _, (index, chapter) ->
                                 val current = index == state.chapterIndex
                                 Row(
                                     modifier = Modifier
@@ -1996,27 +2079,30 @@ private fun TypesettingTab(state: ReaderUiState, palette: ReaderPalette, viewMod
         )
         CompactSlider(
             label = "行距",
-            valueText = "%.2f".format(settings.lineSpacingMultiplier),
             value = settings.lineSpacingMultiplier,
             range = 1.0f..2.4f,
             palette = palette,
-            onChange = viewModel::setLineSpacing,
+            formatValue = { "%.2f".format(it) },
+            onPreview = viewModel::previewLineSpacing,
+            onCommit = viewModel::setLineSpacing,
         )
         CompactSlider(
             label = "段距",
-            valueText = "${settings.paragraphSpacingDp.toInt()}",
             value = settings.paragraphSpacingDp,
             range = 0f..24f,
             palette = palette,
-            onChange = viewModel::setParagraphSpacing,
+            formatValue = { "${it.toInt()}" },
+            onPreview = viewModel::previewParagraphSpacing,
+            onCommit = viewModel::setParagraphSpacing,
         )
         CompactSlider(
             label = "页边距",
-            valueText = "${settings.horizontalPaddingDp.toInt()}",
             value = settings.horizontalPaddingDp,
             range = 8f..48f,
             palette = palette,
-            onChange = viewModel::setHorizontalPadding,
+            formatValue = { "${it.toInt()}" },
+            onPreview = viewModel::previewHorizontalPadding,
+            onCommit = viewModel::setHorizontalPadding,
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = Spacing.xs),
@@ -2062,11 +2148,15 @@ private fun AppearanceTab(state: ReaderUiState, palette: ReaderPalette, viewMode
         }
         CompactSlider(
             label = "亮度",
-            valueText = if (settings.brightness < 0f) "自动" else "${(settings.brightness * 100).toInt()}%",
             value = settings.brightness.coerceAtLeast(0.05f),
             range = 0.05f..1f,
             palette = palette,
-            onChange = viewModel::setBrightness,
+            formatValue = { draft ->
+                if (settings.brightness < 0f && draft == 0.05f) "自动" else "${(draft * 100).toInt()}%"
+            },
+            previewDebounceMs = 0L,
+            onPreview = viewModel::previewBrightness,
+            onCommit = viewModel::setBrightness,
         )
         if (settings.brightness >= 0f) {
             Text(
@@ -2223,12 +2313,36 @@ private fun StepButton(text: String, enabled: Boolean, palette: ReaderPalette, o
 @OptIn(ExperimentalMaterial3Api::class)
 private fun CompactSlider(
     label: String,
-    valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     palette: ReaderPalette,
-    onChange: (Float) -> Unit,
+    formatValue: (Float) -> String,
+    previewDebounceMs: Long = 100L,
+    onPreview: (Float) -> Unit,
+    onCommit: (Float) -> Unit,
 ) {
+    var draft by remember { mutableFloatStateOf(value) }
+    var dragging by remember { mutableStateOf(false) }
+    val currentOnPreview by rememberUpdatedState(onPreview)
+    val currentOnCommit by rememberUpdatedState(onCommit)
+
+    LaunchedEffect(value, dragging) {
+        if (!dragging) draft = value
+    }
+
+    LaunchedEffect(draft, dragging, previewDebounceMs) {
+        if (dragging && previewDebounceMs > 0L) {
+            kotlinx.coroutines.delay(previewDebounceMs)
+            currentOnPreview(draft)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (dragging) currentOnCommit(draft)
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -2240,15 +2354,27 @@ private fun CompactSlider(
             modifier = Modifier.width(72.dp),
         )
         Slider(
-            value = value,
-            onValueChange = onChange,
+            value = draft,
+            onValueChange = { next ->
+                dragging = true
+                draft = next
+                if (previewDebounceMs <= 0L) {
+                    currentOnPreview(next)
+                }
+            },
+            onValueChangeFinished = {
+                if (dragging) {
+                    dragging = false
+                    currentOnCommit(draft)
+                }
+            },
             valueRange = range,
             thumb = {
                 Box(Modifier.size(16.dp).background(palette.accent, CircleShape).padding(5.dp)
                     .background(palette.surface, CircleShape))
             },
             track = {
-                val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+                val fraction = ((draft - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
                 Box(Modifier.fillMaxWidth().height(4.dp).background(palette.divider, CircleShape)) {
                     Box(Modifier.fillMaxWidth(fraction).height(4.dp).background(palette.accent, CircleShape))
                 }
@@ -2257,7 +2383,7 @@ private fun CompactSlider(
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = valueText,
+            text = formatValue(draft),
             style = MaterialTheme.typography.labelMedium,
             color = palette.secondary,
             textAlign = TextAlign.End,

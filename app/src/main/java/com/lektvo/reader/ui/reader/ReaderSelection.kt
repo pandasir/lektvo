@@ -31,11 +31,14 @@ internal fun Modifier.selectBodyText(
     if (!enabled) return this
     val currentTop by rememberUpdatedState(top)
     val currentEdge by rememberUpdatedState(onEdge)
-    return pointerInput(layout, top, left, selection != null) {
+    val currentSelection by rememberUpdatedState(selection)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnTap by rememberUpdatedState(onTap)
+    return pointerInput(layout, left, selection != null) {
         detectTapGestures(
-            onTap = { onTap(it, size.width) },
+            onTap = { currentOnTap(it, size.width) },
             onLongPress = { point ->
-                layout.hitText(point.x - left, point.y - top)?.let(onSelect)
+                layout.hitText(point.x - left, point.y - currentTop)?.let(currentOnSelect)
             },
         )
     }.pointerInput(layout, left, selection != null) {
@@ -47,35 +50,51 @@ internal fun Modifier.selectBodyText(
         fun extend(point: Offset) {
             val initial = pivot ?: return
             val target = hit(point, true) ?: return
-            onSelect(TextRange(minOf(target.start, initial.start), maxOf(target.end, initial.end)))
+            currentOnSelect(TextRange(minOf(target.start, initial.start), maxOf(target.end, initial.end)))
             currentEdge(point, size.height)
         }
-        detectDragGestures(onDragStart = { point ->
-            val target = hit(point, true) ?: return@detectDragGestures
-            pivot = if (target.start - selection.start <= selection.end - target.end) {
-                layout.graphemeAt(selection.end - 1)
-            } else {
-                layout.graphemeAt(selection.start)
-            }
-        }) { change, _ ->
+        detectDragGestures(
+            onDragStart = { point ->
+                val active = currentSelection ?: return@detectDragGestures
+                val target = hit(point, true) ?: return@detectDragGestures
+                pivot = if (target.start - active.start <= active.end - target.end) {
+                    layout.graphemeAt((active.end - 1).coerceAtLeast(active.start))
+                } else {
+                    layout.graphemeAt(active.start)
+                }
+                extend(point)
+            },
+            onDragEnd = { pivot = null },
+            onDragCancel = { pivot = null },
+        ) { change, _ ->
             change.consume()
             extend(change.position)
         }
     }
 }
 
+private const val SELECTION_HIGHLIGHT_COLOR = 0x55b85442
+private const val SELECTION_HANDLE_COLOR = 0xffb85442.toInt()
+
+// Canvas 绘制总在主线程执行，复用 Paint / Path 避免划词拖拽与滚动时逐帧分配。
+private val selectionHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = SELECTION_HIGHLIGHT_COLOR
+}
+private val selectionHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = SELECTION_HANDLE_COLOR
+}
+private val selectionOutlinePath = Path()
+
 internal fun ChapterLayout.drawSelection(canvas: Canvas, selection: TextRange?) {
     if (selection == null) return
     val (first, last) = displayRange(selection)?.let { it.first to it.last } ?: return
     if (last <= first) return
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55b85442 }
-    val outline = Path()
-    layout.getSelectionPath(first, last, outline)
-    canvas.drawPath(outline, paint)
-    paint.color = 0xffb85442.toInt()
+    selectionOutlinePath.rewind()
+    layout.getSelectionPath(first, last, selectionOutlinePath)
+    canvas.drawPath(selectionOutlinePath, selectionHighlightPaint)
     val startLine = layout.getLineForOffset(first)
     val endLine = layout.getLineForOffset(last - 1)
-    canvas.drawCircle(layout.getPrimaryHorizontal(first), layout.getLineBaseline(startLine) + 3 * density, 4 * density, paint)
+    canvas.drawCircle(layout.getPrimaryHorizontal(first), layout.getLineBaseline(startLine) + 3 * density, 4 * density, selectionHandlePaint)
     val endX = if (last == layout.getLineEnd(endLine)) layout.getLineRight(endLine) else layout.getPrimaryHorizontal(last)
-    canvas.drawCircle(endX, layout.getLineBaseline(endLine) + 3 * density, 4 * density, paint)
+    canvas.drawCircle(endX, layout.getLineBaseline(endLine) + 3 * density, 4 * density, selectionHandlePaint)
 }

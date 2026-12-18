@@ -2,9 +2,11 @@ package com.lektvo.reader.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,9 +18,13 @@ import com.lektvo.reader.domain.reader.FlipMode
 import com.lektvo.reader.domain.reader.ReaderSettings
 import com.lektvo.reader.domain.reader.ReaderTheme
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
-internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore("lektvo-settings")
+internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "lektvo-settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * 只存真实需要跨进程重启保留的偏好。书架筛选/排序是会话内状态，不进这里。
@@ -30,7 +36,7 @@ class SettingsStore(private val context: Context) {
     val shelfViewMode: Flow<ShelfViewMode> =
         context.settingsDataStore.data.map { prefs ->
             ShelfViewMode.entries.firstOrNull { it.name == prefs[viewModeKey] } ?: ShelfViewMode.GRID
-        }
+        }.distinctUntilChanged()
 
     suspend fun setShelfViewMode(mode: ShelfViewMode) {
         context.settingsDataStore.edit { it[viewModeKey] = mode.name }
@@ -41,7 +47,7 @@ class SettingsStore(private val context: Context) {
     val appearanceMode: Flow<AppearanceMode> =
         context.settingsDataStore.data.map { prefs ->
             AppearanceMode.entries.firstOrNull { it.name == prefs[appearanceKey] } ?: AppearanceMode.SYSTEM
-        }
+        }.distinctUntilChanged()
 
     suspend fun setAppearanceMode(mode: AppearanceMode) {
         context.settingsDataStore.edit { it[appearanceKey] = mode.name }
@@ -49,7 +55,9 @@ class SettingsStore(private val context: Context) {
 
     // ------------------------------------------------------------ 阅读器偏好
 
-    val readerSettings: Flow<ReaderSettings> = context.settingsDataStore.data.map(::readSettings)
+    val readerSettings: Flow<ReaderSettings> = context.settingsDataStore.data
+        .map(::readSettings)
+        .distinctUntilChanged()
 
     private fun readSettings(prefs: Preferences): ReaderSettings {
         val defaults = ReaderSettings()
@@ -94,7 +102,7 @@ class SettingsStore(private val context: Context) {
     }
 
     val nurtureScheduledCheck: Flow<Boolean> =
-        context.settingsDataStore.data.map { it[nurtureScheduledCheckKey] ?: false }
+        context.settingsDataStore.data.map { it[nurtureScheduledCheckKey] ?: false }.distinctUntilChanged()
 
     suspend fun setNurtureScheduledCheck(enabled: Boolean) {
         context.settingsDataStore.edit { it[nurtureScheduledCheckKey] = enabled }
@@ -103,7 +111,7 @@ class SettingsStore(private val context: Context) {
     // ------------------------------------------------------------ 可选书童（默认关闭）
 
     val assistantConfig: Flow<AssistantConfig> =
-        context.settingsDataStore.data.map(::readAssistantConfig)
+        context.settingsDataStore.data.map(::readAssistantConfig).distinctUntilChanged()
 
     private fun readAssistantConfig(prefs: Preferences): AssistantConfig {
         val defaults = AssistantConfig()

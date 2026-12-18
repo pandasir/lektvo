@@ -2,6 +2,7 @@ package com.lektvo.reader.ui.common
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -51,7 +52,7 @@ private enum class Action(val label: String) {
 @Composable
 fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit,
                 onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit, onRecap: () -> Unit = {},
-                onOpenKeepsake: (Int) -> Unit = {}) {
+                onOpenKeepsake: (Int) -> Unit = {}, openMemory: Boolean = false, onMemoryOpened: () -> Unit = {}) {
     val app = LocalAppContainer.current
     val details by remember(id) {
         combine(
@@ -68,11 +69,26 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var action by rememberSaveable { mutableStateOf<Action?>(null) }
+    LaunchedEffect(openMemory) {
+        if (openMemory) {
+            action = Action.MEMORY
+            onMemoryOpened()
+        }
+    }
     var showNurture by remember { mutableStateOf(false) }
     var passage by remember(id) { mutableStateOf<ReadingMemoryRepository.Passage?>(null) }
     var tint by remember { mutableStateOf(Sage40) }
     val colors = MaterialTheme.colorScheme
     val snackbar = remember { SnackbarHostState() }
+    val scrollState = rememberScrollState()
+    val showTopScrim by remember { derivedStateOf { scrollState.value > 160 } }
+    val topBarColor by animateColorAsState(
+        targetValue = if (showTopScrim) colors.surface.copy(alpha = 0.94f) else Color.Transparent,
+        label = "detailsTopBarScrim",
+    )
+    val currentRoundFinished = remember(keepsakes, card.currentRound) {
+        keepsakes.any { it.round == card.currentRound }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
             if (!app.covers.saveCustomCover(id, uri, app.appContext.contentResolver)) snackbar.showSnackbar("无法保存这张封面")
@@ -85,7 +101,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
         }
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
                 Box(Modifier.fillMaxWidth()) {
                     PaperScene(true, tint, Modifier.matchParentSize())
                     JacketImage(card, Modifier.align(Alignment.Center).statusBarsPadding().padding(top = 52.dp, bottom = 36.dp)
@@ -187,7 +203,8 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                                     trailing = "共 ${keepsakes.size} 轮",
                                     onClick = { onOpenKeepsake(keepsakes.first().round) },
                                 )
-                            } else if (card.started && (card.finished || card.percent >= 0.9f)) {
+                            }
+                            if (card.started && !currentRoundFinished && (card.finished || card.percent >= 0.9f)) {
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
                                 DetailActionRow(
                                     icon = Icons.Outlined.WorkspacePremium,
@@ -207,8 +224,15 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                     }
                 }
             }
-            // 顶部返回与更多按钮固定悬浮，滚动不丢失
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), Arrangement.SpaceBetween) {
+            // 顶部返回与更多按钮固定悬浮，滚动后显示浅底遮罩防止与状态栏和正文重叠
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(topBarColor)
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                Arrangement.SpaceBetween,
+            ) {
                 CircleIconButton(
                     icon = Icons.AutoMirrored.Outlined.ArrowBack,
                     contentDescription = "返回",
@@ -226,7 +250,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                         Action.entries.filter { it != Action.TOC }.forEach { item ->
                             DropdownMenuItem({ Text(item.label) }, { menu = false; action = item })
                         }
-                        if (card.started && keepsakes.isEmpty()) {
+                        if (card.started && !currentRoundFinished) {
                             DropdownMenuItem(
                                 text = { Text("确认本轮读毕并留存书笺") },
                                 onClick = {
@@ -312,6 +336,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
+                        app.nurtureCoordinator.onBookDeleted(id)
                         app.contentSource.forgetBook(id)
                         app.covers.evict(id)
                         app.books.delete(id)

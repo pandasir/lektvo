@@ -14,9 +14,12 @@ import com.lektvo.reader.data.source.BookSourceEngine
 import com.lektvo.reader.data.source.HttpFetcher
 import com.lektvo.reader.data.source.SourceRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,9 +67,16 @@ class CoverStore(
         override fun sizeOf(key: BitmapKey, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
+    private fun templateBucket(targetWidthPx: Int): Int =
+        (((targetWidthPx.coerceIn(144, 576) + 63) / 64) * 64).coerceAtMost(576)
+
+    /** 同步探测模板底图缓存：命中时免闪烁渲染，未命中时由调用方切到后台线程解码。 */
+    internal fun peekArtwork(image: Int, targetWidthPx: Int): Bitmap? =
+        bitmaps.get(TemplateKey(image, templateBucket(targetWidthPx)))
+
     // 模板按实际显示宽度分桶解码：原图 576×840 每张近 2MB，书架格位只有 ~330px 宽。
     internal fun artwork(resources: Resources, image: Int, targetWidthPx: Int): Bitmap {
-        val bucket = (((targetWidthPx.coerceIn(144, 576) + 63) / 64) * 64).coerceAtMost(576)
+        val bucket = templateBucket(targetWidthPx)
         val key = TemplateKey(image, bucket)
         bitmaps.get(key)?.let { return it }
         val bitmap = decodeTemplate(resources, image, bucket)
@@ -108,11 +118,16 @@ class CoverStore(
     }
 
     private val bookLocks = ConcurrentHashMap<String, Mutex>()
-    private val failedUrls = ConcurrentHashMap.newKeySet<String>()
+    /** 记录失败 URL 的时间戳：带 TTL 避免网络抖动后永久黑名单，同时限制上限防止内存无限增长。 */
+    private val failedUrls = ConcurrentHashMap<String, Long>()
     private val backfilledIds = ConcurrentHashMap.newKeySet<String>()
 
     private val _revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     val revisions: StateFlow<Map<String, Long>> = _revisions.asStateFlow()
+
+    /** 按单本书订阅封面版本号，避免一本书下完封面触发全书架所有封面重组。 */
+    fun revisionFlow(bookId: String): Flow<Long> =
+        _revisions.map { it[bookId] ?: 0L }.distinctUntilChanged()
 
     /** 同步读取内存缓存，供 Compose 首次组合免闪烁展示。 */
     fun peekMemory(bookId: String): Bitmap? = bitmaps.get(CoverKey(bookId))
@@ -157,18 +172,18 @@ class CoverStore(
                     resolvedUrl = backfillRemoteCoverUrl(bookId, sourceId, sourceBookUrl)
                 }
 
-                if (resolvedUrl == null || resolvedUrl in failedUrls) return@withContext null
+                if (resolvedUrl == null || isRecentlyFailed(resolvedUrl)) return@withContext null
 
                 // 3. 下载并原子落盘
                 val bytes = downloadBytes(resolvedUrl, referer = sourceId)
                 if (bytes == null || bytes.isEmpty()) {
-                    failedUrls.add(resolvedUrl)
+                    markFailed(resolvedUrl)
                     return@withContext null
                 }
 
                 val bitmap = decodeSampledBytes(bytes, MAX_COVER_PX)
                 if (bitmap == null) {
-                    failedUrls.add(resolvedUrl)
+                    markFailed(resolvedUrl)
                     return@withContext null
                 }
 
@@ -232,6 +247,25 @@ class CoverStore(
     fun evict(bookId: String) {
         bitmaps.remove(CoverKey(bookId))
         backfilledIds.remove(bookId)
+        bookLocks.remove(bookId)
+        _revisions.update { it - bookId }
+    }
+
+    private fun isRecentlyFailed(url: String, now: Long = System.currentTimeMillis()): Boolean {
+        val failedAt = failedUrls[url] ?: return false
+        if (now - failedAt < FAILED_URL_TTL_MS) return true
+        failedUrls.remove(url, failedAt)
+        return false
+    }
+
+    private fun markFailed(url: String, now: Long = System.currentTimeMillis()) {
+        if (failedUrls.size >= MAX_FAILED_URLS) {
+            failedUrls.entries.removeIf { now - it.value >= FAILED_URL_TTL_MS }
+            if (failedUrls.size >= MAX_FAILED_URLS) {
+                failedUrls.clear()
+            }
+        }
+        failedUrls[url] = now
     }
 
     private suspend fun backfillRemoteCoverUrl(
@@ -266,11 +300,23 @@ class CoverStore(
                 val body = resp.body ?: return null
                 val len = body.contentLength()
                 if (len > MAX_DOWNLOAD_BYTES) return null
-                val bytes = body.bytes()
-                if (bytes.size > MAX_DOWNLOAD_BYTES) return null
-                bytes
+                readBoundedBytes(body.byteStream(), MAX_DOWNLOAD_BYTES)
             }
         }.getOrNull()
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun writeAtomically(target: File, bytes: ByteArray): Boolean = runCatching {
@@ -422,6 +468,8 @@ class CoverStore(
         private const val MAX_CUSTOM_PX = 640
         private const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 // 5 MiB
         private const val DEFAULT_BITMAP_BUDGET_KB = 12 * 1024
+        private const val FAILED_URL_TTL_MS = 5 * 60 * 1000L
+        private const val MAX_FAILED_URLS = 256
 
         /**
          * 位图缓存总预算：取应用内存等级的 1/12，限制在 8–16MB（低内存设备最多 8MB）。

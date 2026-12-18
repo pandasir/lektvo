@@ -349,12 +349,15 @@ internal fun JacketImage(card: ShelfCard, modifier: Modifier, onTint: ((Color) -
 
 @Composable
 private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel, onOpenRecap: (String) -> Unit) {
-    val pager = rememberPagerState(initialPage = state.reading.indexOf(state.continueCard).coerceAtLeast(0)) { state.reading.size }
+    if (state.reading.isEmpty()) return
+    val pager = rememberPagerState(initialPage = state.reading.indexOf(state.continueCard).coerceIn(0, state.reading.lastIndex)) {
+        state.reading.size
+    }
     LaunchedEffect(pager.settledPage, state.reading) {
         state.reading.getOrNull(pager.settledPage)?.let { vm.focus(it.id) }
     }
-    HorizontalPager(pager, key = { state.reading[it].id }) { index ->
-        val card = state.reading[index]
+    HorizontalPager(pager, key = { state.reading.getOrNull(it)?.id ?: "empty-$it" }) { index ->
+        val card = state.reading.getOrNull(index) ?: return@HorizontalPager
         var tint by remember(card.id) { mutableStateOf(Sage40) }
         var chapter by remember(card) { mutableStateOf(card.chapterLabel) }
         LaunchedEffect(card) { chapter = vm.chapterName(card) }
@@ -532,10 +535,26 @@ private fun Caption(card: ShelfCard, grid: Boolean) {
         else -> "${(card.percent * 100).toInt()}%"
     }
     val meta = listOfNotNull(card.author, progress).joinToString(" · ")
-    val origin = if (card.isRemote) "网络 · ${card.cacheState.label}" else "本地"
+    val origin = when {
+        !card.isRemote -> "本地"
+        grid -> card.cacheState.label
+        else -> "网络 · ${card.cacheState.label}"
+    }
     val status = if (card.started && !card.finished) "$origin · ${card.chapterLabel}" else origin
-    Text(meta, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(
+        meta,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Text(
+        status,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

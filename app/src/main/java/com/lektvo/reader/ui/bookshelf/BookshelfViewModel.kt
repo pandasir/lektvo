@@ -10,19 +10,24 @@ import com.lektvo.reader.domain.keepsake.resolveCoverSeal
 import com.lektvo.reader.domain.model.ShelfItem
 import com.lektvo.reader.domain.nurture.BookNurturePlan
 import com.lektvo.reader.domain.source.SourceKind
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ShelfFilter(val label: String) {
     ALL("全部"),
@@ -211,7 +216,7 @@ sealed interface ShelfEvent {
     data object OpenImport : ShelfEvent
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
 
     private val repository = container.books
@@ -237,9 +242,12 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     private val eventsChannel = Channel<ShelfEvent>(Channel.BUFFERED)
     val events: Flow<ShelfEvent> = eventsChannel.receiveAsFlow()
 
-    private val shelf = query.flatMapLatest { q ->
-        if (q.isBlank()) repository.observeShelf() else repository.search(q)
-    }
+    private val shelf = query
+        .debounce { if (it.isBlank()) 0L else 180L }
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.isBlank()) repository.observeShelf() else repository.search(q)
+        }
 
     private data class Params(val query: String, val filter: ShelfFilter, val sort: ShelfSort)
 
@@ -281,7 +289,9 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     ) { loaded, viewMode, searching, selectionState, (plans, rounds) ->
         val items = loaded.items
         val current = loaded.params
-        val validSelected = selectionState.ids.filter { id -> items.any { it.book.id == id } }.toSet()
+        val projected = applyFilterAndSort(items, current.filter, current.sort, loaded.sources, plans, rounds)
+        val visibleIds = projected.mapTo(hashSetOf()) { it.id }
+        val validSelected = selectionState.ids.filter { it in visibleIds }.toSet()
         val singleRemote = if (selectionState.active && validSelected.size == 1) {
             with(ShelfProjection) {
                 items.find { it.book.id == validSelected.first() && it.book.isRemote }
@@ -291,7 +301,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
             null
         }
         BookshelfUiState(
-            items = applyFilterAndSort(items, current.filter, current.sort, loaded.sources, plans, rounds),
+            items = projected,
             viewMode = viewMode,
             filter = current.filter,
             sort = current.sort,
@@ -409,14 +419,14 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
     fun cancelDeleteSelected() { confirmDeleteSelected.value = false }
 
     fun confirmDeleteSelected() {
-        val ids = selection.value.ids.toList()
+        val ids = state.value.selected.toList()
         confirmDeleteSelected.value = false
         exitSelection()
         if (ids.isEmpty()) return
         viewModelScope.launch { removeBooks(ids) }
     }
 
-    private suspend fun removeBooks(ids: List<String>) {
+    private suspend fun removeBooks(ids: List<String>) = withContext(Dispatchers.IO) {
         ids.forEach { id ->
             container.nurtureCoordinator.onBookDeleted(id)
             container.contentSource.forgetBook(id)

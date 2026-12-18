@@ -42,6 +42,7 @@ import com.lektvo.reader.R
 import com.lektvo.reader.domain.keepsake.BookSeal
 import com.lektvo.reader.ui.common.theme.Clay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 
 private const val GOLD = 0xFFF4DBA4.toInt()
@@ -166,9 +167,11 @@ fun BookCover(
 ) {
     val container = LocalAppContainer.current
     val store = container.covers
-    val revisions by store.revisions.collectAsStateWithLifecycle()
-    val revision = bookId?.let { revisions[it] } ?: 0L
-    val shape = RoundedCornerShape(corner)
+    val revisionFlow = remember(store, bookId) {
+        if (bookId != null) store.revisionFlow(bookId) else flowOf(0L)
+    }
+    val revision by revisionFlow.collectAsStateWithLifecycle(initialValue = 0L)
+    val shape = remember(corner) { RoundedCornerShape(corner) }
     val jacket = Jacket.forTitle(title, template)
     val night = MaterialTheme.colorScheme.background.luminance() < .4f
     val useImage = bookId != null && mode != "generated"
@@ -199,10 +202,22 @@ fun BookCover(
                     lettering(container.appContext, jacket, title, author, width).also { store.lettering.put(key, it) }
                 }
             }
-            val art = remember(jacket, targetWidth) {
-                store.artwork(container.appContext.resources, jacket.image, targetWidth).asImageBitmap()
+            var art by remember(jacket, targetWidth) {
+                mutableStateOf(store.peekArtwork(jacket.image, targetWidth)?.asImageBitmap())
             }
-            Image(art, title, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+            LaunchedEffect(jacket, targetWidth) {
+                if (art == null) {
+                    art = withContext(Dispatchers.Default) {
+                        store.artwork(container.appContext.resources, jacket.image, targetWidth).asImageBitmap()
+                    }
+                }
+            }
+            val artBitmap = art
+            if (artBitmap != null) {
+                Image(artBitmap, title, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+            } else {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest))
+            }
             letters?.let { layer ->
                 Box(Modifier.fillMaxSize().drawWithCache {
                     val dest = android.graphics.RectF(0f, 0f, size.width, size.height)

@@ -124,6 +124,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -502,10 +503,12 @@ fun ReaderScreen(
                         state.settings.flipMode == FlipMode.SCROLL -> ScrollReader(
                             state = state,
                             paginated = paginated,
+                            palette = palette,
                             scrollFlip = scrollFlip,
                             onPastStart = { viewModel.prevPage() },
                             onNearEnd = { viewModel.nextPage() },
-                            onScrollTo = viewModel::onScrollTo,
+                            onScrollPosition = viewModel::onScrollPosition,
+                            onRetryChapter = viewModel::retryScrollChapter,
                             selection = selection,
                             canSelect = !panelOpen && !state.controlsVisible,
                             onSelect = { selection = it },
@@ -1055,55 +1058,65 @@ private fun Paginated.drawChapter(canvas: android.graphics.Canvas) {
 private fun ScrollReader(
     state: ReaderUiState,
     paginated: Paginated,
+    palette: ReaderPalette,
     scrollFlip: MutableState<((Boolean) -> Unit)?>,
     onPastStart: () -> Unit,
     onNearEnd: () -> Unit,
-    onScrollTo: (Int) -> Unit,
+    onScrollPosition: (Int, Int) -> Unit,
+    onRetryChapter: (Int) -> Unit,
     selection: TextRange?,
     canSelect: Boolean,
     onSelect: (TextRange) -> Unit,
     onTap: (Offset, Int) -> Unit,
     onVisible: (Paginated, TextRange?) -> Unit,
 ) {
-    val scrollState = key(state.chapterIndex) { rememberScrollState() }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.chapterIndex.coerceAtLeast(0))
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var restoredFor by remember(scrollState) { mutableStateOf<Paginated?>(null) }
-    var restoredScrollValue by remember(scrollState) { mutableStateOf<Int?>(null) }
-    // 恢复到章末时不能立刻跳下一章（否则在章末退出再进来会直接跳章）：
-    // 只有「从非末尾滚到末尾」才允许触发。
-    var wasAtBottom by remember(scrollState) { mutableStateOf(false) }
+    val topPaddingPx = with(density) { state.settings.verticalPaddingDp.dp.toPx() }
+    val chapterGapDp = maxOf(state.settings.verticalPaddingDp, 32f).dp
+    val chapterGapPx = with(density) { chapterGapDp.toPx() }
+    val boundaryThresholdPx = with(density) { 24.dp.toPx() }
+
+    var restoredVersion by remember { mutableIntStateOf(-1) }
+    var restoredPosition by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    val currentState by rememberUpdatedState(state)
     val currentOnPastStart by rememberUpdatedState(onPastStart)
     val currentOnNearEnd by rememberUpdatedState(onNearEnd)
-    val chapterStartScroll = remember(scrollState, paginated) {
+    val currentOnScrollPosition by rememberUpdatedState(onScrollPosition)
+
+    // 仅在真正到达全书边界（或相邻章尚未加载时无法继续滚动）才触发轻量拉动切章/边界提示；
+    // 正常跨章时相邻章节已连续排入 LazyColumn，手指顺着惯性直接滑过，零阻尼无停顿。
+    val boundaryScroll = remember(listState, boundaryThresholdPx) {
         object : NestedScrollConnection {
-            private var draggedPastStart = false
-            private var draggedPastEnd = false
+            private var overscrollY = 0f
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && restoredFor === paginated) {
-                    if (available.y > 0f) {
-                        draggedPastStart = !scrollState.canScrollBackward
-                        draggedPastEnd = false
-                    } else if (available.y < 0f) {
-                        draggedPastEnd = !scrollState.canScrollForward
-                        draggedPastStart = false
-                    }
+                if (source != NestedScrollSource.UserInput || restoredVersion != currentState.scrollJumpVersion) {
+                    return Offset.Zero
+                }
+                if (consumed.y != 0f) {
+                    overscrollY = 0f
+                }
+                if (available.y > 0f && !listState.canScrollBackward) {
+                    overscrollY = (overscrollY.coerceAtLeast(0f)) + available.y
+                } else if (available.y < 0f && !listState.canScrollForward) {
+                    overscrollY = (overscrollY.coerceAtMost(0f)) + available.y
+                } else if (available.y != 0f) {
+                    overscrollY = 0f
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (draggedPastStart) {
-                    draggedPastStart = false
-                    draggedPastEnd = false
+                val dragged = overscrollY
+                overscrollY = 0f
+                if (dragged >= boundaryThresholdPx) {
                     currentOnPastStart()
                     return Velocity(0f, available.y)
                 }
-                if (draggedPastEnd) {
-                    draggedPastStart = false
-                    draggedPastEnd = false
-                    if (paginated.complete) wasAtBottom = true
+                if (dragged <= -boundaryThresholdPx) {
                     currentOnNearEnd()
                     return Velocity(0f, available.y)
                 }
@@ -1112,116 +1125,250 @@ private fun ScrollReader(
         }
     }
 
-    LaunchedEffect(state.chapterIndex, paginated) {
-        if (restoredFor !== paginated) {
-            val maxScroll = snapshotFlow { scrollState.maxValue }.first { it != Int.MAX_VALUE }
-            val target = when {
-                state.scrollSourceOffset <= 0 -> 0
-                state.scrollSourceOffset > paginated.displayText.sourceOf(paginated.displayText.text.length) -> maxScroll
-                else -> {
-                    val displayIndex = paginated.displayText.displayOf(state.scrollSourceOffset)
-                    val line = paginated.layout.getLineForOffset(displayIndex)
-                    (paginated.layout.getLineTop(line).toFloat() + paginated.verticalPaddingPx).toInt()
-                }
-            }
-            scrollState.scrollTo(target)
-            restoredScrollValue = scrollState.value.takeUnless {
-                state.scrollSourceOffset > paginated.displayText.sourceOf(paginated.displayText.text.length)
-            }
-            wasAtBottom = maxScroll > 0 && scrollState.value >= maxScroll - 4
-            restoredFor = paginated
-        }
-    }
-
-    LaunchedEffect(scrollState.value, paginated, restoredFor, selection == null) {
-        if (restoredFor !== paginated || selection != null) return@LaunchedEffect
-        // 把字符定位到所在行时保留原字符偏移。用户滚动后才报告实际视口的行首。
-        if (restoredScrollValue == scrollState.value) return@LaunchedEffect
-        restoredScrollValue = null
-        val offsetPx = (scrollState.value - paginated.verticalPaddingPx).coerceAtLeast(0f)
-        val line = paginated.layout.getLineForVertical(offsetPx.toInt())
-        val charIndex = paginated.layout.getLineStart(line)
-        onScrollTo(paginated.displayText.sourceOf(charIndex))
-    }
-
-    LaunchedEffect(paginated, restoredFor, scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) {
-        if (restoredFor !== paginated || selection != null) return@LaunchedEffect
-        val atBottom = scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue - 4
-        if (!atBottom) {
-            wasAtBottom = false
-        } else if (!wasAtBottom && !scrollState.isScrollInProgress) {
-            wasAtBottom = true
-            onNearEnd()
-        }
-    }
-
-    // 左右点击 / 音量键按屏滚动，已在章界时翻章。
-    DisposableEffect(paginated, scrollState) {
-        scrollFlip.value = { forward ->
-            scope.launch {
-                if (restoredFor !== paginated) return@launch
-                val step = paginated.pageHeight.toInt().coerceAtLeast(1)
-                val target = (scrollState.value + if (forward) step else -step)
-                    .coerceIn(0, scrollState.maxValue)
-                if (target == scrollState.value) {
-                    if (forward) onNearEnd() else currentOnPastStart()
-                } else {
-                    scrollState.animateScrollTo(target)
-                }
-            }
-        }
-        onDispose { scrollFlip.value = null }
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewportPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
-        LaunchedEffect(paginated, viewportPx, restoredFor, scrollState.isScrollInProgress, scrollState.value) {
-            val top = scrollState.value - paginated.verticalPaddingPx
-            onVisible(paginated, if (restoredFor === paginated && !scrollState.isScrollInProgress && viewportPx > 0f) {
-                paginated.chapter.visibleText(top, top + viewportPx)
-            } else null)
+
+        // 显式跳转（打开书、目录跳章、修改排版/旋转、恢复进度）时精确定位；
+        // 用户自然滚过章界时不递增 scrollJumpVersion，绝不打断滚动惯性。
+        LaunchedEffect(state.scrollJumpVersion, state.chapters.size, viewportPx) {
+            if (viewportPx <= 0f || state.chapters.isEmpty()) return@LaunchedEffect
+            if (restoredVersion == state.scrollJumpVersion) return@LaunchedEffect
+            val targetIndex = state.chapterIndex.coerceIn(0, state.chapters.lastIndex)
+            val targetPaginated = state.scrollChapters[targetIndex] ?: paginated
+            val chapterEnd = targetPaginated.displayText.sourceOf(targetPaginated.displayText.text.length)
+            val goToBottom = state.scrollSourceOffset > chapterEnd
+            val offsetPx = when {
+                state.scrollSourceOffset <= 0 -> 0
+                goToBottom -> {
+                    val itemHeight = topPaddingPx + targetPaginated.layoutHeight + chapterGapPx
+                    (itemHeight - viewportPx).toInt().coerceAtLeast(0)
+                }
+                else -> {
+                    val displayIndex = targetPaginated.displayText.displayOf(state.scrollSourceOffset)
+                    val line = targetPaginated.layout.getLineForOffset(displayIndex)
+                    (targetPaginated.layout.getLineTop(line).toFloat() + topPaddingPx).toInt().coerceAtLeast(0)
+                }
+            }
+            listState.scrollToItem(targetIndex, offsetPx)
+            restoredPosition = if (goToBottom) {
+                null
+            } else {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
+            restoredVersion = state.scrollJumpVersion
         }
-        Column(
+
+        // 如果用户正停在上一章的加载占位处等待网络加载，加载完成后自动贴到上一章末尾而非跳回章首。
+        var prevWasLoaded by remember(state.chapterIndex) {
+            mutableStateOf((state.chapterIndex - 1) in state.scrollChapters)
+        }
+        LaunchedEffect(state.chapterIndex, state.scrollChapters, viewportPx) {
+            val prevIndex = state.chapterIndex - 1
+            val prevPaginated = state.scrollChapters[prevIndex]
+            val nowLoaded = prevPaginated != null
+            if (!prevWasLoaded && nowLoaded && viewportPx > 0f) {
+                if (listState.firstVisibleItemIndex == prevIndex && listState.firstVisibleItemScrollOffset < 100) {
+                    val itemHeight = topPaddingPx + prevPaginated!!.layoutHeight + chapterGapPx
+                    listState.scrollToItem(prevIndex, (itemHeight - viewportPx).toInt().coerceAtLeast(0))
+                }
+            }
+            prevWasLoaded = nowLoaded
+        }
+
+        // 监听连续滚动：实时更新当前章与章内字符偏移，跨章静默切换并预加载相邻章。
+        LaunchedEffect(listState, selection == null) {
+            if (selection != null) return@LaunchedEffect
+            snapshotFlow {
+                val layoutInfo = listState.layoutInfo
+                val firstIdx = listState.firstVisibleItemIndex
+                val firstOff = listState.firstVisibleItemScrollOffset
+                Triple(firstIdx, firstOff, layoutInfo.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) })
+            }.collect { (firstIdx, firstOff, visible) ->
+                val latest = currentState
+                if (restoredVersion != latest.scrollJumpVersion) return@collect
+                if (restoredPosition == (firstIdx to firstOff)) return@collect
+                restoredPosition = null
+                val switchThreshold = (chapterGapPx / 2f).toInt()
+                val topItem = visible.firstOrNull { (idx, off, sz) ->
+                    idx in latest.scrollChapters && off + sz > switchThreshold
+                } ?: visible.firstOrNull { (idx, _, _) -> idx in latest.scrollChapters } ?: return@collect
+                val itemPaginated = latest.scrollChapters[topItem.first] ?: return@collect
+                val offsetPx = (-topItem.second - topPaddingPx).coerceAtLeast(0f)
+                val line = itemPaginated.layout.getLineForVertical(offsetPx.toInt())
+                val charIndex = itemPaginated.layout.getLineStart(line)
+                currentOnScrollPosition(topItem.first, itemPaginated.displayText.sourceOf(charIndex))
+            }
+        }
+
+        // 阅读记忆可见范围采样
+        LaunchedEffect(
+            paginated,
+            viewportPx,
+            restoredVersion,
+            state.scrollJumpVersion,
+            listState.isScrollInProgress,
+            listState.firstVisibleItemIndex,
+            listState.firstVisibleItemScrollOffset,
+        ) {
+            if (restoredVersion != state.scrollJumpVersion || listState.isScrollInProgress || viewportPx <= 0f) {
+                onVisible(paginated, null)
+                return@LaunchedEffect
+            }
+            val itemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == state.chapterIndex }
+            if (itemInfo == null) {
+                onVisible(paginated, null)
+                return@LaunchedEffect
+            }
+            val top = (-itemInfo.offset - topPaddingPx).coerceAtLeast(0f)
+            val bottom = (viewportPx - itemInfo.offset - topPaddingPx).coerceAtMost(paginated.layoutHeight.toFloat())
+            onVisible(paginated, if (bottom > top) paginated.chapter.visibleText(top, bottom) else null)
+        }
+
+        // 左右点击 / 音量键按屏滚动，平滑跨章；遇到未加载/边界时交给 ViewModel。
+        DisposableEffect(paginated, listState) {
+            scrollFlip.value = { forward ->
+                scope.launch {
+                    val latest = currentState
+                    if (restoredVersion != latest.scrollJumpVersion) return@launch
+                    val step = (paginated.pageHeight * 0.92f).coerceAtLeast(1f)
+                    if (!forward) {
+                        val atChapterTop = listState.firstVisibleItemIndex == latest.chapterIndex &&
+                            listState.firstVisibleItemScrollOffset <= 2
+                        val prevReady = (latest.chapterIndex - 1) in latest.scrollChapters
+                        if (atChapterTop && !prevReady) {
+                            currentOnPastStart()
+                            return@launch
+                        }
+                    }
+                    val canScroll = if (forward) listState.canScrollForward else listState.canScrollBackward
+                    if (!canScroll) {
+                        if (forward) currentOnNearEnd() else currentOnPastStart()
+                    } else {
+                        val consumed = listState.animateScrollBy(if (forward) step else -step)
+                        if (kotlin.math.abs(consumed) < 1f) {
+                            if (forward) currentOnNearEnd() else currentOnPastStart()
+                        }
+                    }
+                }
+            }
+            onDispose { scrollFlip.value = null }
+        }
+
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = selection == null,
             modifier = Modifier
                 .fillMaxSize()
-                .nestedScroll(chapterStartScroll)
-                .verticalScroll(scrollState, enabled = selection == null)
-                .padding(
-                    horizontal = state.settings.horizontalPaddingDp.dp,
-                    vertical = state.settings.verticalPaddingDp.dp,
-                ),
+                .nestedScroll(boundaryScroll),
         ) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("Reader body")
-                    .height(with(density) { (paginated.layoutHeight + paginated.verticalPaddingPx * 2).toDp() })
-                    .selectBodyText(paginated.chapter, 0f, selection, canSelect, onSelect, onTap, left = 0f,
-                        onEdge = { point, _ ->
-                            val relativeY = point.y + paginated.verticalPaddingPx - scrollState.value
-                            val edge = 20.dp.value * paginated.chapter.density
-                            val delta = when {
-                                relativeY >= viewportPx - edge -> edge * .35f
-                                relativeY <= edge -> -edge * .35f
-                                else -> 0f
+            items(
+                count = state.chapters.size,
+                key = { it },
+            ) { index ->
+                val itemPaginated = state.scrollChapters[index]
+                when {
+                    itemPaginated != null -> {
+                        val isCurrent = index == state.chapterIndex
+                        val isLast = index == state.chapters.lastIndex
+                        val itemSelection = if (isCurrent) selection else null
+                        val contentHeightPx = topPaddingPx + itemPaginated.layoutHeight + chapterGapPx
+                        val trailingTailDp = if (isLast && viewportPx > contentHeightPx) {
+                            with(density) { (viewportPx - contentHeightPx).toDp() }
+                        } else {
+                            0.dp
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = state.settings.horizontalPaddingDp.dp),
+                        ) {
+                            Spacer(Modifier.height(state.settings.verticalPaddingDp.dp))
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (isCurrent) Modifier.testTag("Reader body") else Modifier)
+                                    .height(with(density) { itemPaginated.layoutHeight.toDp() })
+                                    .selectBodyText(
+                                        layout = itemPaginated.chapter,
+                                        top = 0f,
+                                        selection = itemSelection,
+                                        enabled = canSelect,
+                                        onSelect = { range ->
+                                            if (index != currentState.chapterIndex) {
+                                                currentOnScrollPosition(index, range.start)
+                                            }
+                                            onSelect(range)
+                                        },
+                                        onTap = onTap,
+                                        left = 0f,
+                                        onEdge = { point, _ ->
+                                            val itemOffset = listState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.index == index }?.offset ?: 0
+                                            val relativeY = point.y + topPaddingPx + itemOffset
+                                            val edge = 20.dp.value * itemPaginated.chapter.density
+                                            val delta = when {
+                                                relativeY >= viewportPx - edge -> edge * .35f
+                                                relativeY <= edge -> -edge * .35f
+                                                else -> 0f
+                                            }
+                                            if (delta != 0f) scope.launch { listState.scrollBy(delta) }
+                                        },
+                                    ),
+                            ) {
+                                // 整章高度的 Canvas 若不裁剪，StaticLayout 会把全章每一行都录进 RenderNode
+                                // （长章节可达数 MB）。在绘制阶段读 listState.layoutInfo，滚动时只触发重绘、不触发重组。
+                                val viewport = if (viewportPx > 0f) viewportPx else size.height
+                                val margin = viewport / 4f
+                                val itemOffset = listState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == index }?.offset?.toFloat() ?: 0f
+                                val canvasTopInViewport = itemOffset + topPaddingPx
+                                val visibleTop = (-canvasTopInViewport - margin).coerceAtLeast(0f)
+                                val visibleBottom = (viewport - canvasTopInViewport + margin).coerceAtMost(size.height)
+                                if (visibleBottom > visibleTop) {
+                                    clipRect(top = visibleTop, bottom = visibleBottom) {
+                                        drawIntoCanvas { canvas ->
+                                            itemPaginated.chapter.drawSelection(canvas.nativeCanvas, itemSelection)
+                                            itemPaginated.drawChapter(canvas.nativeCanvas)
+                                        }
+                                    }
+                                }
                             }
-                            if (delta != 0f) scope.launch { scrollState.scrollBy(delta) }
-                        }),
-            ) {
-                // 整章高度的 Canvas 若不裁剪，StaticLayout 会把全章每一行都录进 RenderNode
-                // （长章节可达数 MB）。这里只裁出视口附近的一段，draw() 会据裁剪区只画可见行；
-                // 在绘制阶段读 scrollState.value，滚动时只触发重绘、不触发重组。
-                val viewport = if (viewportPx > 0f) viewportPx else size.height
-                val margin = viewport / 4f
-                // Canvas 顶部在滚动内容里位于上内边距之下
-                val visibleTop = scrollState.value - paginated.verticalPaddingPx - margin
-                clipRect(
-                    top = visibleTop.coerceAtLeast(0f),
-                    bottom = (visibleTop + viewport + margin * 2).coerceAtMost(size.height),
-                ) {
-                    drawIntoCanvas { canvas ->
-                        paginated.chapter.drawSelection(canvas.nativeCanvas, selection)
-                        paginated.drawChapter(canvas.nativeCanvas)
+                            Spacer(Modifier.height(chapterGapDp + trailingTailDp))
+                        }
+                    }
+
+                    index in state.scrollLoadingChapters -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(72.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (index > state.chapterIndex) "正在加载下一章…" else "正在加载上一章…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondary,
+                            )
+                        }
+                    }
+
+                    index in state.scrollChapterErrors -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = Spacing.lg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChapterErrorCard(
+                                message = state.scrollChapterErrors[index].orEmpty(),
+                                palette = palette,
+                                onRetry = { onRetryChapter(index) },
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Spacer(Modifier.fillMaxWidth().height(1.dp))
                     }
                 }
             }

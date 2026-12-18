@@ -55,6 +55,14 @@ data class ReaderUiState(
     val boundaryHint: String? = null,
     /** 滚动模式下当前可见区域首字符在原章中的位置（分页模式不使用）。 */
     val scrollSourceOffset: Int = 0,
+    /** 滚动模式下当前窗口内已排好版的章节（键为章节序号，通常包含当前章及相邻章）。 */
+    val scrollChapters: Map<Int, Paginated> = emptyMap(),
+    /** 滚动模式下正在后台加载的相邻章节序号。 */
+    val scrollLoadingChapters: Set<Int> = emptySet(),
+    /** 滚动模式下相邻章节的加载失败原因（键为章节序号）。 */
+    val scrollChapterErrors: Map<Int, String> = emptyMap(),
+    /** 显式跳转/重排版本号：仅在需要强制重定位滚动位置时递增，自然滚过章界时不递增。 */
+    val scrollJumpVersion: Int = 0,
     /** 章节加载失败的可读原因；非空时正文区显示错误卡片（任务 6.7）。 */
     val chapterError: String? = null,
     val previewTitle: String? = null,
@@ -142,7 +150,7 @@ class ReaderViewModel private constructor(
 
     private var preview: BookPreview? = null
     private val engine = PaginationEngine()
-    private val layoutCache = LruCache<String, ChapterLayout>(2)
+    private val layoutCache = LruCache<String, ChapterLayout>(5)
     private val trimListener: () -> Unit = { layoutCache.evictAll() }
     private val song by lazy { container.appContext.resources.getFont(com.lektvo.reader.R.font.source_han_serif) }
     private fun typeface(settings: ReaderSettings) = when (settings.font) {
@@ -152,6 +160,8 @@ class ReaderViewModel private constructor(
     private var loadJob: Job? = null
     private var prefetchJob: Job? = null
     private var prefetchAttemptedKey: String? = null
+    private val adjacentJobs = mutableMapOf<Int, Job>()
+    private var layoutGeneration = 0
 
     private var viewportWidth = 0
     private var viewportHeight = 0
@@ -215,6 +225,7 @@ class ReaderViewModel private constructor(
                     } else {
                         loadJob?.cancel()
                         prefetchJob?.cancel()
+                        cancelAdjacentLoads()
                         saveJob?.cancel()
                         pendingLoad = null
                         _state.update { ReaderUiState(settings = it.settings, loading = false, chapterError = "书籍已删除") }
@@ -342,6 +353,18 @@ class ReaderViewModel private constructor(
         val density = this.density
         val scaledDensity = this.scaledDensity
 
+        if (!useCache) {
+            layoutGeneration++
+            cancelAdjacentLoads()
+            _state.update {
+                it.copy(
+                    scrollChapters = emptyMap(),
+                    scrollLoadingChapters = emptySet(),
+                    scrollChapterErrors = emptyMap(),
+                )
+            }
+        }
+
         if (useCache) {
             layoutCache[key]?.let { cached ->
                 publish(index, chapter, Paginated(cached, engine.pack(cached), complete = true), targetSourceOffset)
@@ -417,13 +440,25 @@ class ReaderViewModel private constructor(
                 if (token != loadToken) return@launch
                 layoutCache.put(key, full)
                 val keepSource = if (publishedPrefix) _state.value.currentSourceOffset() else targetSourceOffset
-                publish(index, chapter, Paginated(full, engine.pack(full), complete = true), keepSource)
+                publish(
+                    index = index,
+                    chapter = chapter,
+                    paginated = Paginated(full, engine.pack(full), complete = true),
+                    targetSourceOffset = keepSource,
+                    bumpJumpVersion = !publishedPrefix,
+                )
                 scheduleSave()
             }
         }
     }
 
-    private fun publish(index: Int, chapter: Chapter, paginated: Paginated, targetSourceOffset: Int) {
+    private fun publish(
+        index: Int,
+        chapter: Chapter,
+        paginated: Paginated,
+        targetSourceOffset: Int,
+        bumpJumpVersion: Boolean = true,
+    ) {
         pendingSourceOffset = null
         pendingLoad = null
         val goToLastPage = targetSourceOffset == LAST_PAGE_OFFSET
@@ -443,7 +478,23 @@ class ReaderViewModel private constructor(
         } else {
             targetSourceOffset.coerceIn(0, paginated.displayText.sourceOf(paginated.displayText.text.length))
         }
+        val keepRange = (index - 1)..(index + 1)
         _state.update {
+            val nextScrollChapters = if (it.settings.flipMode == FlipMode.SCROLL) {
+                (it.scrollChapters + (index to paginated)).filterKeys { k -> k in keepRange }
+            } else {
+                emptyMap()
+            }
+            val nextLoading = if (it.settings.flipMode == FlipMode.SCROLL) {
+                (it.scrollLoadingChapters - index).filter { k -> k in keepRange }.toSet()
+            } else {
+                emptySet()
+            }
+            val nextErrors = if (it.settings.flipMode == FlipMode.SCROLL) {
+                (it.scrollChapterErrors - index).filterKeys { k -> k in keepRange }
+            } else {
+                emptyMap()
+            }
             it.copy(
                 chapterIndex = index,
                 chapterTitle = chapter.title,
@@ -452,11 +503,127 @@ class ReaderViewModel private constructor(
                 pageSourceOffset = resolvedPageOffset,
                 // 滚动模式靠它恢复位置；不写的话重新进入会停在章首
                 scrollSourceOffset = resolvedScrollOffset,
+                scrollChapters = nextScrollChapters,
+                scrollLoadingChapters = nextLoading,
+                scrollChapterErrors = nextErrors,
+                scrollJumpVersion = if (bumpJumpVersion) it.scrollJumpVersion + 1 else it.scrollJumpVersion,
                 loading = false,
                 chapterError = null,
             )
         }
-        maybePrefetchNext()
+        if (_state.value.settings.flipMode == FlipMode.SCROLL) {
+            ensureScrollWindow(index)
+        } else {
+            maybePrefetchNext()
+        }
+    }
+
+    private fun cancelAdjacentLoads() {
+        adjacentJobs.values.forEach { it.cancel() }
+        adjacentJobs.clear()
+    }
+
+    private fun ensureScrollWindow(centerIndex: Int) {
+        val current = _state.value
+        if (current.settings.flipMode != FlipMode.SCROLL || viewportWidth <= 0) return
+        val centerPaginated = current.scrollChapters[centerIndex] ?: current.paginated
+        if (centerPaginated == null || !centerPaginated.complete) return
+        val targets = listOfNotNull(
+            (centerIndex + 1).takeIf { it <= current.chapters.lastIndex },
+            (centerIndex - 1).takeIf { it >= 0 },
+        )
+        for (targetIndex in targets) {
+            loadScrollNeighbor(targetIndex)
+        }
+    }
+
+    private fun loadScrollNeighbor(targetIndex: Int) {
+        val current = _state.value
+        if (current.settings.flipMode != FlipMode.SCROLL || viewportWidth <= 0) return
+        if (targetIndex in current.scrollChapters || targetIndex in current.scrollChapterErrors) return
+        if (adjacentJobs[targetIndex]?.isActive == true) return
+        val chapter = current.chapters.getOrNull(targetIndex) ?: return
+        val settings = current.settings
+        val key = cacheKey(chapter.ordinal, settings)
+        layoutCache[key]?.let { cached ->
+            val packed = Paginated(cached, engine.pack(cached), complete = true)
+            _state.update {
+                if (it.settings.flipMode != FlipMode.SCROLL) it
+                else it.copy(
+                    scrollChapters = it.scrollChapters + (targetIndex to packed),
+                    scrollLoadingChapters = it.scrollLoadingChapters - targetIndex,
+                    scrollChapterErrors = it.scrollChapterErrors - targetIndex,
+                )
+            }
+            return
+        }
+        val gen = layoutGeneration
+        val vw = viewportWidth
+        val vh = viewportHeight
+        val d = density
+        val sd = scaledDensity
+        _state.update {
+            it.copy(
+                scrollLoadingChapters = it.scrollLoadingChapters + targetIndex,
+                scrollChapterErrors = it.scrollChapterErrors - targetIndex,
+            )
+        }
+        adjacentJobs[targetIndex] = viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) { loadText(chapter) }
+                val layout = withContext(Dispatchers.Default) {
+                    engine.layout(
+                        chapterText = text,
+                        settings = settings,
+                        widthPx = vw,
+                        heightPx = vh,
+                        density = d,
+                        scaledDensity = sd,
+                        typeface = typeface(settings),
+                        title = chapter.title,
+                    )
+                }
+                if (gen != layoutGeneration) return@launch
+                if (key == cacheKey(chapter.ordinal, _state.value.settings)) {
+                    layoutCache.put(key, layout)
+                }
+                val packed = Paginated(layout, engine.pack(layout), complete = true)
+                _state.update {
+                    val center = it.chapterIndex
+                    if (it.settings.flipMode != FlipMode.SCROLL || targetIndex !in (center - 1)..(center + 1)) {
+                        it.copy(scrollLoadingChapters = it.scrollLoadingChapters - targetIndex)
+                    } else {
+                        it.copy(
+                            scrollChapters = it.scrollChapters + (targetIndex to packed),
+                            scrollLoadingChapters = it.scrollLoadingChapters - targetIndex,
+                            scrollChapterErrors = it.scrollChapterErrors - targetIndex,
+                        )
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (gen != layoutGeneration) return@launch
+                _state.update {
+                    val center = it.chapterIndex
+                    if (it.settings.flipMode != FlipMode.SCROLL || targetIndex !in (center - 1)..(center + 1)) {
+                        it.copy(scrollLoadingChapters = it.scrollLoadingChapters - targetIndex)
+                    } else {
+                        it.copy(
+                            scrollLoadingChapters = it.scrollLoadingChapters - targetIndex,
+                            scrollChapterErrors = it.scrollChapterErrors + (targetIndex to FailureMessages.describe(failure)),
+                        )
+                    }
+                }
+            } finally {
+                adjacentJobs.remove(targetIndex)
+            }
+        }
+    }
+
+    fun retryScrollChapter(index: Int) {
+        _state.update { it.copy(scrollChapterErrors = it.scrollChapterErrors - index) }
+        loadScrollNeighbor(index)
     }
 
     private fun cacheKey(ordinal: Int, settings: ReaderSettings): String =
@@ -673,12 +840,49 @@ class ReaderViewModel private constructor(
         loadChapter(current.chapterIndex, restoreTarget(), useCache = false)
     }
 
+    /** 滚动模式回报当前视口所在章节与可见首字符；跨章时静默切换并预加载相邻章，不打断滚动。 */
+    fun onScrollPosition(chapterIndex: Int, sourceOffset: Int) {
+        val current = _state.value
+        if (current.settings.flipMode != FlipMode.SCROLL) return
+        val targetPaginated = current.scrollChapters[chapterIndex] ?: return
+        val chapter = current.chapters.getOrNull(chapterIndex) ?: return
+        if (current.chapterIndex == chapterIndex) {
+            if (current.scrollSourceOffset == sourceOffset) return
+            _state.update { it.copy(scrollSourceOffset = sourceOffset, boundaryHint = null) }
+            scheduleSave()
+            return
+        }
+        val keepRange = (chapterIndex - 1)..(chapterIndex + 1)
+        _state.update {
+            it.copy(
+                chapterIndex = chapterIndex,
+                chapterTitle = chapter.title,
+                paginated = targetPaginated,
+                pageIndex = 0,
+                pageSourceOffset = sourceOffset,
+                scrollSourceOffset = sourceOffset,
+                scrollChapters = it.scrollChapters.filterKeys { k -> k in keepRange },
+                scrollLoadingChapters = it.scrollLoadingChapters.filter { k -> k in keepRange }.toSet(),
+                scrollChapterErrors = it.scrollChapterErrors.filterKeys { k -> k in keepRange },
+                boundaryHint = null,
+                chapterError = null,
+            )
+        }
+        val iter = adjacentJobs.entries.iterator()
+        while (iter.hasNext()) {
+            val (idx, job) = iter.next()
+            if (idx !in keepRange) {
+                job.cancel()
+                iter.remove()
+            }
+        }
+        ensureScrollWindow(chapterIndex)
+        scheduleSave()
+    }
+
     /** 滚动模式回报可见区域首字符，用于进度与断点续读。 */
     fun onScrollTo(sourceOffset: Int) {
-        if (_state.value.scrollSourceOffset == sourceOffset) return
-        _state.update { it.copy(scrollSourceOffset = sourceOffset) }
-        maybePrefetchNext()
-        scheduleSave()
+        onScrollPosition(_state.value.chapterIndex, sourceOffset)
     }
 
     fun onStop() {

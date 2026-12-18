@@ -66,35 +66,77 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setAssistantProvider(kind: AssistantProviderKind) {
+        if (_state.value.assistantConfig.providerKind == kind) return
         viewModelScope.launch {
             container.settings.updateAssistantConfig { it.copy(providerKind = kind, enabled = false) }
-            _state.update { it.copy(assistantStatusMessage = null) }
+            val hint = if (kind == AssistantProviderKind.ON_DEVICE) {
+                "已切换为设备端，请开启「启用书童」确认披露后使用"
+            } else {
+                "已切换为${kind.label}，填写地址后请开启「启用书童」确认披露"
+            }
+            _state.update { it.copy(assistantStatusMessage = hint) }
         }
     }
 
     fun saveAssistantEndpoint(endpoint: String, modelName: String) {
         viewModelScope.launch {
+            val previous = _state.value.assistantConfig
+            val trimmedEndpoint = endpoint.trim()
+            val trimmedModel = modelName.trim()
+            val endpointChanged = previous.endpoint.trim() != trimmedEndpoint
             container.settings.updateAssistantConfig {
                 it.copy(
-                    endpoint = endpoint.trim(),
-                    modelName = modelName.trim(),
+                    endpoint = trimmedEndpoint,
+                    modelName = trimmedModel,
                 )
             }
-            _state.update { it.copy(assistantStatusMessage = "已保存服务配置") }
+            val msg = if (endpointChanged || !previous.isReadyForRequests()) {
+                "已保存服务配置，请开启「启用书童」确认披露后使用"
+            } else {
+                "已保存服务配置"
+            }
+            _state.update { it.copy(assistantStatusMessage = msg) }
         }
     }
 
     fun saveAssistantApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) {
+            val msg = if (_state.value.assistantHasApiKey) {
+                "未输入新密钥，已保留现有密钥"
+            } else {
+                "请先输入 API 密钥"
+            }
+            _state.update { it.copy(assistantStatusMessage = msg) }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            container.assistantSecrets.saveApiKey(apiKey)
+            container.assistantSecrets.saveApiKey(trimmed)
             val hasKey = container.assistantSecrets.hasApiKey()
             _state.update {
                 it.copy(
                     assistantHasApiKey = hasKey,
-                    assistantStatusMessage = if (hasKey) "已安全保存密钥" else "已清除密钥",
+                    assistantStatusMessage = if (hasKey) "已安全保存密钥" else "保存密钥失败",
                 )
             }
         }
+    }
+
+    fun clearAssistantApiKey() {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.assistantSecrets.clearApiKey()
+            val hasKey = container.assistantSecrets.hasApiKey()
+            _state.update {
+                it.copy(
+                    assistantHasApiKey = hasKey,
+                    assistantStatusMessage = "已清除密钥",
+                )
+            }
+        }
+    }
+
+    fun reportAssistantNotice(message: String) {
+        _state.update { it.copy(assistantStatusMessage = message) }
     }
 
     fun confirmAndEnableAssistant() {
@@ -120,10 +162,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun testAssistantConnection() {
+    fun testAssistantConnection(endpointOverride: String? = null, modelOverride: String? = null) {
         viewModelScope.launch {
             _state.update { it.copy(assistantTesting = true, assistantStatusMessage = "正在检测服务…") }
-            val config = _state.value.assistantConfig
+            val baseConfig = _state.value.assistantConfig
+            val config = baseConfig.copy(
+                endpoint = endpointOverride?.trim() ?: baseConfig.endpoint,
+                modelName = modelOverride?.trim() ?: baseConfig.modelName,
+            )
             val apiKey = withContext(Dispatchers.IO) { container.assistantSecrets.readApiKey() }
             val result = container.assistantClient.checkAvailability(config, apiKey)
             val message = when (result) {

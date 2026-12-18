@@ -151,4 +151,66 @@ class SerialNurtureRepositoryTest {
         books.insertBook(local, listOf(Chapter("l1", 0, "第一章", 0, 100, 100)))
         nurture.startOrEditPlan("l1", NurtureTargetKind.CHAPTERS, 10L)
     }
+
+    @Test
+    fun durationPlanResolvesSpeedOnCreateRelocateAndTocRefresh() = runTest {
+        val chapters = seedRemoteBook("r-dur", chapterCount = 25)
+        books.saveProgress("r-dur", 0, 0, chapters[0].remoteUrl)
+        // 写入 3 条共 15 分钟、每分钟 400 字的阅读记录（满足可靠语速阈值）
+        val sessionDao = db.readingSessionDao()
+        repeat(3) { i ->
+            sessionDao.save(
+                com.lektvo.reader.data.db.ReadingSessionEntity(
+                    id = "s$i",
+                    bookId = "r-dur",
+                    round = FIRST_READING_ROUND,
+                    durationMs = 5 * 60_000L,
+                    newChars = 2000,
+                    endedAt = 1000L + i * 1000L,
+                    lastStep = 1,
+                    lastStepDurationMs = 5 * 60_000L,
+                ),
+            )
+        }
+
+        // 24 章 * 1000 字 = 24000 字，按 400 字/分 = 60 分钟 -> 30 分钟目标创建时即达标
+        val created = nurture.startOrEditPlan("r-dur", NurtureTargetKind.DURATION, 30L, now = 5000L)
+        assertEquals(NurturePlanStatus.REACHED, created.status)
+
+        // 目录刷新（未显式传 readingSpeedCharsPerMin）不应把已达标的 DURATION 计划重置回 ACTIVE
+        val afterToc = nurture.recordTocCheckSuccess("r-dur", chapters, chapters, now = 6000L)!!
+        assertEquals(NurturePlanStatus.REACHED, afterToc.status)
+
+        // 重定位起点后仍能自动计算语速并维持达标
+        val relocated = nurture.relocateStart("r-dur", 1, now = 7000L)!!
+        assertEquals(NurturePlanStatus.REACHED, relocated.status)
+    }
+
+    @Test
+    fun completionPlanStaysReachedAcrossRecalculateAndRejectsBlankVolumeEnd() = runTest {
+        val chapters = seedRemoteBook("r-comp", chapterCount = 5)
+        books.saveProgress("r-comp", 0, 0, chapters[0].remoteUrl)
+        val plan = nurture.startOrEditPlan("r-comp", NurtureTargetKind.COMPLETION, 1L, bookCompleted = true, now = 1000L)
+        assertEquals(NurturePlanStatus.REACHED, plan.status)
+
+        // 翻页触发 recalculate（不带 bookCompleted）不得重置已完结达标状态
+        val recalculated = nurture.recalculate("r-comp", now = 2000L)!!
+        assertEquals(NurturePlanStatus.REACHED, recalculated.status)
+
+        // VOLUME_END 拒绝空白卷名
+        val blankRejected = runCatching {
+            nurture.startOrEditPlan("r-comp", NurtureTargetKind.VOLUME_END, 1L, targetVolumeName = "   ")
+        }.isFailure
+        assertTrue(blankRejected)
+    }
+
+    @Test
+    fun newPlanUsesCurrentBookReadingRound() = runTest {
+        val chapters = seedRemoteBook("r-round", chapterCount = 10)
+        db.bookDao().updateCurrentRound("r-round", 2)
+        books.saveProgress("r-round", 0, 0, chapters[0].remoteUrl)
+
+        val plan = nurture.startOrEditPlan("r-round", NurtureTargetKind.CHAPTERS, 5L, now = 1000L)
+        assertEquals(2, plan.readingRound)
+    }
 }

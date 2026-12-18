@@ -80,21 +80,22 @@ fun selectEvidenceForQuestion(
     val terms = extractQueryTerms(question)
     val recentCount = minOf(3, maxChunks / 3).coerceAtLeast(1)
     val recent = allChunks.takeLast(recentCount).mapTo(linkedSetOf()) { it.id }
+    val remainingBudget = (maxChunks - recent.size).coerceAtLeast(0)
 
-    val scored = allChunks.mapIndexed { idx, chunk ->
+    val scoredNonRecent = allChunks.mapIndexedNotNull { idx, chunk ->
+        if (chunk.id in recent) return@mapIndexedNotNull null
         val hitScore = terms.sumOf { term ->
             if (chunk.text.contains(term) || chunk.chapterTitle.contains(term)) term.length * 2 else 0
         }
-        val recencyBonus = if (chunk.id in recent) 1 else 0
-        Triple(chunk, hitScore + recencyBonus, idx)
+        Triple(chunk, hitScore, idx)
     }
-    val chosenIds = scored
+    val chosenIds = scoredNonRecent
         .sortedWith(compareByDescending<Triple<EvidenceChunk, Int, Int>> { it.second }.thenByDescending { it.third })
-        .take(maxChunks)
+        .take(remainingBudget)
         .mapTo(hashSetOf()) { it.first.id }
     chosenIds.addAll(recent)
 
-    return allChunks.filter { it.id in chosenIds }.takeLast(maxChunks)
+    return allChunks.filter { it.id in chosenIds }
 }
 
 private fun extractQueryTerms(question: String): Set<String> {

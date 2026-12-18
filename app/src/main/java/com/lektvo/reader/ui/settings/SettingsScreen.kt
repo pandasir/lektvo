@@ -56,9 +56,15 @@ fun SettingsScreen(
 
     var licenseOpen by remember { mutableStateOf(false) }
     var confirmAssistantOpen by remember { mutableStateOf(false) }
+    var assistantConfigOpen by remember { mutableStateOf(false) }
     var endpointDraft by remember { mutableStateOf(state.assistantConfig.endpoint) }
     var modelDraft by remember { mutableStateOf(state.assistantConfig.modelName) }
     var apiKeyDraft by remember { mutableStateOf("") }
+
+    val showAssistantConfig = assistantConfigOpen ||
+        state.assistantConfig.isReadyForRequests() ||
+        state.assistantConfig.providerKind != AssistantProviderKind.ON_DEVICE ||
+        state.assistantConfig.endpoint.isNotBlank()
 
     LaunchedEffect(state.assistantConfig.endpoint, state.assistantConfig.modelName) {
         endpointDraft = state.assistantConfig.endpoint
@@ -77,7 +83,11 @@ fun SettingsScreen(
     }
 
     if (confirmAssistantOpen) {
-        val disclosure = state.assistantConfig.disclosure()
+        val pendingConfig = state.assistantConfig.copy(
+            endpoint = endpointDraft.trim(),
+            modelName = modelDraft.trim(),
+        )
+        val disclosure = pendingConfig.disclosure()
         AlertDialog(
             onDismissRequest = { confirmAssistantOpen = false },
             title = { Text("确认启用书童") },
@@ -93,6 +103,7 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         confirmAssistantOpen = false
+                        assistantConfigOpen = true
                         viewModel.confirmAndEnableAssistant()
                     },
                 ) { Text("确认启用") }
@@ -169,19 +180,44 @@ fun SettingsScreen(
                         checked = state.assistantConfig.isReadyForRequests(),
                         onCheckedChange = { wantEnable ->
                             if (wantEnable) {
-                                confirmAssistantOpen = true
+                                assistantConfigOpen = true
+                                val needsEndpoint = state.assistantConfig.providerKind != AssistantProviderKind.ON_DEVICE
+                                if (needsEndpoint && endpointDraft.trim().isEmpty()) {
+                                    viewModel.reportAssistantNotice("请先填写并保存服务地址，再开启书童")
+                                } else {
+                                    if (needsEndpoint && (
+                                            endpointDraft.trim() != state.assistantConfig.endpoint.trim() ||
+                                                modelDraft.trim() != state.assistantConfig.modelName.trim()
+                                        )
+                                    ) {
+                                        viewModel.saveAssistantEndpoint(endpointDraft, modelDraft)
+                                    }
+                                    confirmAssistantOpen = true
+                                }
                             } else {
                                 viewModel.disableAssistant()
                             }
                         },
                     )
                 }
-                if (state.assistantConfig.isReadyForRequests()) {
+                if (!showAssistantConfig) {
+                    TextButton(
+                        onClick = { assistantConfigOpen = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("配置服务方与接口", modifier = Modifier.weight(1f))
+                        Text("展开")
+                    }
+                }
+                if (showAssistantConfig) {
                     Spacer(Modifier.height(Spacing.md))
                     SegmentedPills(
                         options = AssistantProviderKind.entries,
                         selected = state.assistantConfig.providerKind,
-                        onSelect = viewModel::setAssistantProvider,
+                        onSelect = { kind ->
+                            assistantConfigOpen = true
+                            viewModel.setAssistantProvider(kind)
+                        },
                         label = { it.label },
                         fillWidth = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -221,7 +257,12 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(Spacing.sm))
                         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            OutlinedButton(onClick = { viewModel.saveAssistantEndpoint(endpointDraft, modelDraft) }) {
+                            OutlinedButton(
+                                onClick = {
+                                    assistantConfigOpen = true
+                                    viewModel.saveAssistantEndpoint(endpointDraft, modelDraft)
+                                },
+                            ) {
                                 Text("保存地址")
                             }
                         }
@@ -237,23 +278,20 @@ fun SettingsScreen(
                         Spacer(Modifier.height(Spacing.sm))
                         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                             OutlinedButton(
+                                enabled = apiKeyDraft.isNotBlank(),
                                 onClick = {
                                     viewModel.saveAssistantApiKey(apiKeyDraft)
                                     apiKeyDraft = ""
                                 },
                             ) { Text("保存密钥") }
                             if (state.assistantHasApiKey) {
-                                TextButton(onClick = { viewModel.saveAssistantApiKey("") }) { Text("清除密钥") }
+                                TextButton(onClick = { viewModel.clearAssistantApiKey() }) { Text("清除密钥") }
                             }
                         }
                     }
-                    state.assistantStatusMessage?.let { msg ->
-                        Spacer(Modifier.height(Spacing.sm))
-                        Text(msg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    }
                     Spacer(Modifier.height(Spacing.sm))
                     OutlinedButton(
-                        onClick = viewModel::testAssistantConnection,
+                        onClick = { viewModel.testAssistantConnection(endpointDraft, modelDraft) },
                         enabled = !state.assistantTesting,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -266,6 +304,10 @@ fun SettingsScreen(
                     ) {
                         Text("停用并清理全部书童记录")
                     }
+                }
+                state.assistantStatusMessage?.let { msg ->
+                    Spacer(Modifier.height(Spacing.sm))
+                    Text(msg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
 

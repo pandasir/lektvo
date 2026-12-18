@@ -112,15 +112,23 @@ class ReadingAssistantRepository(
     /**
      * 撤回补录、章节修订或阅读边界变化时调用：
      * 仅使指纹或已读区间签名不再匹配的章节摘要失效，保留未受影响的有效摘要。
+     * 指定 [chapterKey] 时仅校验该章，避免每次翻页对全书已读章节做磁盘读取与 SHA-256。
      */
-    suspend fun invalidateStale(bookId: String) = withContext(Dispatchers.IO) {
-        cancelBook(bookId)
+    suspend fun invalidateStale(bookId: String, chapterKey: String? = null) = withContext(Dispatchers.IO) {
         val round = activeRound(bookId)
         val existing = dao.listByBook(bookId, round)
-        if (existing.isEmpty()) return@withContext
-        val validStates = memory.validReadStates(bookId, round)
+        val targets = if (chapterKey == null) {
+            cancelBook(bookId)
+            existing
+        } else {
+            existing.filter { it.chapterKey == chapterKey }
+        }
+        if (targets.isEmpty()) return@withContext
+        if (chapterKey != null) cancelBook(bookId)
+        val targetKeys = targets.map { it.chapterKey }.toSet()
+        val validStates = memory.validReadStates(bookId, round, chapterKeys = targetKeys)
             .associateBy { it.chapter.memoryKey() }
-        for (row in existing) {
+        for (row in targets) {
             val state = validStates[row.chapterKey]
             val stillValid = state != null &&
                 state.fingerprint == row.fingerprint &&

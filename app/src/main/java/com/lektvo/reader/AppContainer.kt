@@ -40,6 +40,7 @@ class AppContainer(val appContext: Context) {
         Room.databaseBuilder(appContext, LektvoDatabase::class.java, LektvoDatabase.NAME).build()
     }
 
+    @Volatile
     private var assistantRef: com.lektvo.reader.data.ReadingAssistantRepository? = null
 
     val books: BookRepository by lazy {
@@ -81,6 +82,7 @@ class AppContainer(val appContext: Context) {
 
     val bookEngine: BookSourceEngine by lazy { BookSourceEngine(fetcher) }
 
+    @Volatile
     private var coversRef: com.lektvo.reader.data.CoverStore? = null
     private val memoryTrimmers = CopyOnWriteArraySet<() -> Unit>()
 
@@ -151,6 +153,10 @@ class AppContainer(val appContext: Context) {
                 serialNurture.recalculate(bookId)
                 assistantRef?.invalidateStale(bookId)
             },
+            onChapterRangeChanged = { bookId, chapterKey ->
+                serialNurture.recalculate(bookId)
+                assistantRef?.invalidateStale(bookId, chapterKey)
+            },
             onReunion = { bookId, round, record, chapterTitle, occurredAt ->
                 readingKeepsake.onReunion(bookId, round, record.id, record.keywords, chapterTitle, occurredAt)
             },
@@ -213,6 +219,19 @@ class AppContainer(val appContext: Context) {
 
     fun consumeLegadoLink() {
         pendingLegadoLink.value = null
+    }
+
+    /** 来自养书达标通知等站内跳转的待打开书籍 ID。 */
+    private val pendingOpenBookId = MutableStateFlow<String?>(null)
+
+    val openBookId: StateFlow<String?> = pendingOpenBookId.asStateFlow()
+
+    fun offerOpenBook(bookId: String) {
+        pendingOpenBookId.value = bookId
+    }
+
+    fun consumeOpenBook() {
+        pendingOpenBookId.value = null
     }
 
     fun cleanupStaging() {

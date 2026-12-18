@@ -49,7 +49,7 @@ class SerialNurtureRepository(
 
     suspend fun insights(bookId: String, now: Long = System.currentTimeMillis()): NurtureInsights {
         val plan = latestPlan(bookId)
-        val round = plan?.readingRound ?: FIRST_READING_ROUND
+        val round = plan?.readingRound ?: activeReadingRound(bookId)
         val speed = readingSpeed(bookId, round)
         val duration = if (plan != null) {
             ReadingSpeedEstimator.estimateReadableDuration(
@@ -96,7 +96,7 @@ class SerialNurtureRepository(
         hasCompletionSignal: Boolean = false,
     ): Map<NurtureTargetKind, String?> {
         val chapters = books.chapters(bookId)
-        val round = latestPlan(bookId)?.readingRound ?: FIRST_READING_ROUND
+        val round = latestPlan(bookId)?.readingRound ?: activeReadingRound(bookId)
         val speed = readingSpeed(bookId, round)
         return NurtureProgressCalculator.availableTargets(chapters, speed, hasCompletionSignal)
     }
@@ -108,17 +108,18 @@ class SerialNurtureRepository(
         targetVolumeName: String? = null,
         reminderEnabled: Boolean? = null,
         readingSpeedCharsPerMin: Double? = null,
-        bookCompleted: Boolean = false,
+        bookCompleted: Boolean? = null,
         now: Long = System.currentTimeMillis(),
     ): BookNurturePlan = db.withTransaction {
         val book = checkNotNull(books.find(bookId)) { "书籍不存在: $bookId" }
         require(book.isRemote) { "仅网络书支持养书计划" }
-        validateTarget(targetKind, targetValue, now)
+        val normalizedVolume = targetVolumeName?.trim()?.takeIf { it.isNotEmpty() }
+        validateTarget(targetKind, targetValue, normalizedVolume, now)
 
         val current = dao.latestPlan(bookId)?.toDomain()
-        val speedCpm = readingSpeedCharsPerMin
-            ?: if (targetKind == NurtureTargetKind.DURATION) readingSpeed(bookId, current?.readingRound ?: FIRST_READING_ROUND).charsPerMinute else null
         if (current != null && current.isActiveOrReached) {
+            val speedCpm = resolveSpeed(bookId, current.readingRound, targetKind, readingSpeedCharsPerMin)
+            val resolvedCompleted = resolveBookCompleted(current, targetKind, bookCompleted)
             val chapters = books.chapters(bookId)
             val finishedKeys = finishedChapterKeys(bookId, current.readingRound, chapters)
             val calc = NurtureProgressCalculator.calculate(
@@ -128,15 +129,15 @@ class SerialNurtureRepository(
                 finishedChapterKeys = finishedKeys,
                 targetKind = targetKind,
                 targetValue = targetValue,
-                targetVolumeName = targetVolumeName,
-                bookCompleted = bookCompleted,
+                targetVolumeName = normalizedVolume,
+                bookCompleted = resolvedCompleted,
                 readingSpeedCharsPerMin = speedCpm,
                 nowMillis = now,
             )
             val updated = current.copy(
                 targetKind = targetKind,
                 targetValue = targetValue,
-                targetVolumeName = targetVolumeName,
+                targetVolumeName = normalizedVolume,
                 startLost = !calc.startFound,
                 startOrdinal = if (calc.startFound) calc.startOrdinal else current.startOrdinal,
                 accumulatedChapters = calc.accumulatedChapters,
@@ -151,12 +152,13 @@ class SerialNurtureRepository(
         } else {
             createNewRoundLocked(
                 bookId = bookId,
+                readingRound = book.currentRound.coerceAtLeast(FIRST_READING_ROUND),
                 targetKind = targetKind,
                 targetValue = targetValue,
-                targetVolumeName = targetVolumeName,
+                targetVolumeName = normalizedVolume,
                 reminderEnabled = reminderEnabled ?: false,
                 readingSpeedCharsPerMin = readingSpeedCharsPerMin,
-                bookCompleted = bookCompleted,
+                bookCompleted = bookCompleted ?: false,
                 now = now,
             )
         }
@@ -169,27 +171,30 @@ class SerialNurtureRepository(
         targetVolumeName: String? = null,
         reminderEnabled: Boolean? = null,
         readingSpeedCharsPerMin: Double? = null,
-        bookCompleted: Boolean = false,
+        bookCompleted: Boolean? = null,
         now: Long = System.currentTimeMillis(),
     ): BookNurturePlan = db.withTransaction {
         val book = checkNotNull(books.find(bookId)) { "书籍不存在: $bookId" }
         require(book.isRemote) { "仅网络书支持养书计划" }
-        validateTarget(targetKind, targetValue, now)
+        val normalizedVolume = targetVolumeName?.trim()?.takeIf { it.isNotEmpty() }
+        validateTarget(targetKind, targetValue, normalizedVolume, now)
         val previous = dao.latestPlan(bookId)?.toDomain()
         createNewRoundLocked(
             bookId = bookId,
+            readingRound = book.currentRound.coerceAtLeast(FIRST_READING_ROUND),
             targetKind = targetKind,
             targetValue = targetValue,
-            targetVolumeName = targetVolumeName,
+            targetVolumeName = normalizedVolume,
             reminderEnabled = reminderEnabled ?: previous?.reminderEnabled ?: false,
             readingSpeedCharsPerMin = readingSpeedCharsPerMin,
-            bookCompleted = bookCompleted,
+            bookCompleted = bookCompleted ?: false,
             now = now,
         )
     }
 
     private suspend fun createNewRoundLocked(
         bookId: String,
+        readingRound: Int,
         targetKind: NurtureTargetKind,
         targetValue: Long,
         targetVolumeName: String?,
@@ -208,7 +213,7 @@ class SerialNurtureRepository(
             located.coerceIn(0, chapters.lastIndex)
         }
         val startChapter = chapters.getOrNull(startIndex)
-        val readingRound = FIRST_READING_ROUND
+        val speedCpm = resolveSpeed(bookId, readingRound, targetKind, readingSpeedCharsPerMin)
         val finishedKeys = finishedChapterKeys(bookId, readingRound, chapters)
         val calc = if (startChapter != null) {
             NurtureProgressCalculator.calculate(
@@ -220,7 +225,7 @@ class SerialNurtureRepository(
                 targetValue = targetValue,
                 targetVolumeName = targetVolumeName,
                 bookCompleted = bookCompleted,
-                readingSpeedCharsPerMin = readingSpeedCharsPerMin,
+                readingSpeedCharsPerMin = speedCpm,
                 nowMillis = now,
             )
         } else {
@@ -272,13 +277,15 @@ class SerialNurtureRepository(
         bookId: String,
         chapterOrdinal: Int,
         readingSpeedCharsPerMin: Double? = null,
-        bookCompleted: Boolean = false,
+        bookCompleted: Boolean? = null,
         now: Long = System.currentTimeMillis(),
     ): BookNurturePlan? = db.withTransaction {
         val current = dao.latestPlan(bookId)?.toDomain() ?: return@withTransaction null
         if (!current.isActiveOrReached) return@withTransaction current
         val chapters = books.chapters(bookId)
         val anchor = chapters.firstOrNull { it.ordinal == chapterOrdinal } ?: return@withTransaction current
+        val speedCpm = resolveSpeed(bookId, current.readingRound, current.targetKind, readingSpeedCharsPerMin)
+        val resolvedCompleted = resolveBookCompleted(current, current.targetKind, bookCompleted)
         val finishedKeys = finishedChapterKeys(bookId, current.readingRound, chapters)
         val calc = NurtureProgressCalculator.calculate(
             chapters = chapters,
@@ -288,8 +295,8 @@ class SerialNurtureRepository(
             targetKind = current.targetKind,
             targetValue = current.targetValue,
             targetVolumeName = current.targetVolumeName,
-            bookCompleted = bookCompleted,
-            readingSpeedCharsPerMin = readingSpeedCharsPerMin,
+            bookCompleted = resolvedCompleted,
+            readingSpeedCharsPerMin = speedCpm,
             nowMillis = now,
         )
         val updated = current.copy(
@@ -311,13 +318,13 @@ class SerialNurtureRepository(
     suspend fun recalculate(
         bookId: String,
         readingSpeedCharsPerMin: Double? = null,
-        bookCompleted: Boolean = false,
+        bookCompleted: Boolean? = null,
         now: Long = System.currentTimeMillis(),
     ): BookNurturePlan? = db.withTransaction {
         val current = dao.latestPlan(bookId)?.toDomain() ?: return@withTransaction null
         if (!current.isActiveOrReached) return@withTransaction current
-        val speedCpm = readingSpeedCharsPerMin
-            ?: if (current.targetKind == NurtureTargetKind.DURATION) readingSpeed(bookId, current.readingRound).charsPerMinute else null
+        val speedCpm = resolveSpeed(bookId, current.readingRound, current.targetKind, readingSpeedCharsPerMin)
+        val resolvedCompleted = resolveBookCompleted(current, current.targetKind, bookCompleted)
         val chapters = books.chapters(bookId)
         val finishedKeys = finishedChapterKeys(bookId, current.readingRound, chapters)
         val calc = NurtureProgressCalculator.calculate(
@@ -328,7 +335,7 @@ class SerialNurtureRepository(
             targetKind = current.targetKind,
             targetValue = current.targetValue,
             targetVolumeName = current.targetVolumeName,
-            bookCompleted = bookCompleted,
+            bookCompleted = resolvedCompleted,
             readingSpeedCharsPerMin = speedCpm,
             nowMillis = now,
         )
@@ -350,7 +357,7 @@ class SerialNurtureRepository(
         oldChapters: List<Chapter>,
         newChapters: List<Chapter>,
         readingSpeedCharsPerMin: Double? = null,
-        bookCompleted: Boolean = false,
+        bookCompleted: Boolean? = null,
         now: Long = System.currentTimeMillis(),
     ): BookNurturePlan? = db.withTransaction {
         val oldUrls = oldChapters.mapNotNull { it.remoteUrl?.trim()?.takeIf { u -> u.isNotEmpty() } }.toSet()
@@ -378,6 +385,8 @@ class SerialNurtureRepository(
         val current = dao.latestPlan(bookId)?.toDomain() ?: return@withTransaction null
         if (!current.isActiveOrReached) return@withTransaction current
 
+        val speedCpm = resolveSpeed(bookId, current.readingRound, current.targetKind, readingSpeedCharsPerMin)
+        val resolvedCompleted = resolveBookCompleted(current, current.targetKind, bookCompleted)
         val finishedKeys = finishedChapterKeys(bookId, current.readingRound, newChapters)
         val calc = NurtureProgressCalculator.calculate(
             chapters = newChapters,
@@ -387,8 +396,8 @@ class SerialNurtureRepository(
             targetKind = current.targetKind,
             targetValue = current.targetValue,
             targetVolumeName = current.targetVolumeName,
-            bookCompleted = bookCompleted,
-            readingSpeedCharsPerMin = readingSpeedCharsPerMin,
+            bookCompleted = resolvedCompleted,
+            readingSpeedCharsPerMin = speedCpm,
             nowMillis = now,
         )
         val updated = current.copy(
@@ -456,7 +465,27 @@ class SerialNurtureRepository(
         }.toSet()
     }
 
-    private fun validateTarget(kind: NurtureTargetKind, value: Long, now: Long) {
+    private suspend fun activeReadingRound(bookId: String): Int =
+        books.find(bookId)?.currentRound?.coerceAtLeast(FIRST_READING_ROUND) ?: FIRST_READING_ROUND
+
+    private suspend fun resolveSpeed(
+        bookId: String,
+        readingRound: Int,
+        targetKind: NurtureTargetKind,
+        explicit: Double?,
+    ): Double? = explicit ?: if (targetKind == NurtureTargetKind.DURATION) {
+        readingSpeed(bookId, readingRound).charsPerMinute
+    } else {
+        null
+    }
+
+    private fun resolveBookCompleted(
+        current: BookNurturePlan,
+        targetKind: NurtureTargetKind,
+        explicit: Boolean?,
+    ): Boolean = explicit ?: (targetKind == NurtureTargetKind.COMPLETION && current.targetKind == NurtureTargetKind.COMPLETION && current.isReached)
+
+    private fun validateTarget(kind: NurtureTargetKind, value: Long, targetVolumeName: String?, now: Long) {
         when (kind) {
             NurtureTargetKind.CHAPTERS -> require(value > 0) { "章节目标必须为正整数" }
             NurtureTargetKind.DATE -> {
@@ -465,7 +494,8 @@ class SerialNurtureRepository(
             }
             NurtureTargetKind.CHARS -> require(value > 0) { "字数目标必须为正整数" }
             NurtureTargetKind.DURATION -> require(value > 0) { "时长目标必须大于 0" }
-            NurtureTargetKind.VOLUME_END, NurtureTargetKind.COMPLETION -> Unit
+            NurtureTargetKind.VOLUME_END -> require(!targetVolumeName.isNullOrBlank()) { "请填写目标卷名关键词" }
+            NurtureTargetKind.COMPLETION -> Unit
         }
     }
 }

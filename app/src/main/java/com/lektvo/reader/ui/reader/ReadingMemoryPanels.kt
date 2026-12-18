@@ -153,7 +153,7 @@ internal fun MemoryEditor(initial: ReadingMemoryEntity, close: () -> Unit, save:
                     }
                 }
             },
-            enabled = !saving && if (clue) terms.isNotEmpty() && chapterInterval != null else note.isNotBlank(),
+            enabled = !saving && if (clue) terms.isNotEmpty() && (!reminders || chapterInterval != null) else note.isNotBlank(),
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {

@@ -49,6 +49,9 @@ interface ReadingSessionDao {
     @Upsert suspend fun save(session: ReadingSessionEntity)
     @Upsert suspend fun saveChapter(chapter: ReadingSessionChapterEntity)
 
+    @Query("SELECT * FROM reading_session_chapter WHERE sessionId = :sessionId AND chapterKey = :chapterKey AND fingerprint = :fingerprint")
+    suspend fun findChapter(sessionId: String, chapterKey: String, fingerprint: String): ReadingSessionChapterEntity?
+
     @Query("SELECT * FROM reading_session WHERE bookId = :bookId AND round = :round ORDER BY endedAt DESC, id DESC")
     suspend fun sessions(bookId: String, round: Int): List<ReadingSessionEntity>
 

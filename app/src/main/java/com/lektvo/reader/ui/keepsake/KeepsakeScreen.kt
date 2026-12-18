@@ -131,8 +131,8 @@ fun KeepsakeScreen(
                         if (action == SnackbarResult.ActionPerformed) launchExport(model)
                     }
                 }
-            } catch (_: CancellationException) {
-                snackbar.showSnackbar("已取消导出")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } finally {
                 exportJob = null
             }
@@ -295,15 +295,25 @@ fun KeepsakeScreen(
                 exporting = exportJob != null,
                 onToggleHideReflection = { hideReflection = it },
                 onDismiss = {
+                    val wasExporting = exportJob != null
                     exportJob?.cancel()
                     exportJob = null
                     showPreviewDialog = false
+                    if (wasExporting) {
+                        scope.launch { snackbar.showSnackbar("已取消导出") }
+                    }
                 },
                 onExport = {
+                    val draft = reflectionDraft
                     val savedModel = buildKeepsakeCardModel(
-                        keepsake = active.copy(reflection = reflectionDraft),
+                        keepsake = active.copy(reflection = draft),
                         hideReflection = hideReflection,
                     )
+                    if (draft != active.reflection) {
+                        scope.launch {
+                            app.readingKeepsake.updateReflection(bookId, active.round, draft)
+                        }
+                    }
                     if (onExportImage != null) {
                         onExportImage(savedModel, hideReflection)
                         showPreviewDialog = false

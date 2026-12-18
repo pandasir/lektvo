@@ -10,7 +10,11 @@ import com.lektvo.reader.domain.assistant.RawCitation
 import com.lektvo.reader.domain.assistant.RawQaResponse
 import com.lektvo.reader.domain.assistant.RawStatement
 import com.lektvo.reader.domain.assistant.RawSummaryResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -26,6 +30,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -36,6 +42,7 @@ import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -160,25 +167,28 @@ class OpenAiCompatibleAssistantClient(
         if (endpoint.isEmpty() || (!endpoint.startsWith("http://") && !endpoint.startsWith("https://"))) {
             return AssistantAvailability.Unavailable("请先填写以 http:// 或 https:// 开头的服务地址")
         }
+        val parsedEndpoint = parseValidEndpoint(endpoint)
+            ?: return AssistantAvailability.Unavailable("服务地址格式无效，请检查后重试")
         if (config.providerKind == AssistantProviderKind.LAN && !isLikelyLanEndpoint(endpoint)) {
             return AssistantAvailability.Unavailable("局域网模式仅允许本机或局域网地址，公网地址请切换到兼容接口")
         }
-        val modelsUrl = if (endpoint.endsWith("/chat/completions")) {
-            endpoint.removeSuffix("/chat/completions") + "/models"
-        } else {
-            "$endpoint/models"
+        if (parsedEndpoint.scheme == "http" && !isLikelyLanEndpoint(endpoint)) {
+            return AssistantAvailability.Unavailable("公网接口仅允许 https:// 加密连接，请更换地址或切换到局域网模式")
         }
+        val modelsUrl = buildEndpointUrl(parsedEndpoint, replaceChatSuffixWith = "/models", appendPath = "/models")
+            ?: return AssistantAvailability.Unavailable("服务地址格式无效，请检查后重试")
         val client = clientFor(config)
         val reqBuilder = Request.Builder().url(modelsUrl).get()
         if (!apiKey.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
         return try {
-            val response = executeCancellable(client, reqBuilder.build())
+            val (_, response) = executeCancellable(client, reqBuilder.build())
             response.use { res ->
                 logger.info("assistant check provider=${config.providerKind} status=${res.code}")
                 when {
                     res.isSuccessful -> AssistantAvailability.Available("服务可用（HTTP ${res.code}）")
+                    res.code in 300..399 -> AssistantAvailability.Unavailable("服务返回重定向（HTTP ${res.code}），请填写最终接口地址")
                     res.code == 401 || res.code == 403 -> AssistantAvailability.Unavailable("认证失败（HTTP ${res.code}），请检查 API 密钥")
                     else -> AssistantAvailability.Unavailable("服务返回异常状态（HTTP ${res.code}）")
                 }
@@ -272,10 +282,19 @@ class OpenAiCompatibleAssistantClient(
         if (endpoint.isEmpty() || (!endpoint.startsWith("http://") && !endpoint.startsWith("https://"))) {
             throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "服务地址无效")
         }
+        val parsedEndpoint = parseValidEndpoint(endpoint)
+            ?: throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "服务地址格式无效")
         if (config.providerKind == AssistantProviderKind.LAN && !isLikelyLanEndpoint(endpoint)) {
             throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "局域网模式仅允许本机或局域网地址")
         }
-        val completionsUrl = if (endpoint.endsWith("/chat/completions")) endpoint else "$endpoint/chat/completions"
+        if (parsedEndpoint.scheme == "http" && !isLikelyLanEndpoint(endpoint)) {
+            throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "公网接口仅允许 https:// 加密连接")
+        }
+        val completionsUrl = buildEndpointUrl(
+            parsedEndpoint,
+            replaceChatSuffixWith = "/chat/completions",
+            appendPath = "/chat/completions",
+        ) ?: throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "服务地址格式无效")
         val payload = buildJsonObject {
             put("model", config.modelName.trim().ifEmpty { "default" })
             put("temperature", 0.1)
@@ -296,7 +315,7 @@ class OpenAiCompatibleAssistantClient(
         }
         val secrets = listOfNotNull(apiKey?.takeIf { it.isNotBlank() })
         val startedAt = System.currentTimeMillis()
-        val response = try {
+        val (call, response) = try {
             executeCancellable(clientFor(config), reqBuilder.build())
         } catch (e: AssistantException) {
             logger.warn(
@@ -312,16 +331,30 @@ class OpenAiCompatibleAssistantClient(
             if (res.code == 401 || res.code == 403) {
                 throw AssistantException(AssistantException.Kind.AUTH, "接口认证失败（HTTP ${res.code}）")
             }
+            if (res.code in 300..399) {
+                throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "接口不支持重定向（HTTP ${res.code}），请使用最终地址")
+            }
             if (!res.isSuccessful) {
                 throw AssistantException(AssistantException.Kind.SERVER, "服务响应异常（HTTP ${res.code}）")
             }
+            val cancelledByCoroutine = AtomicBoolean(false)
             val body = try {
-                withContext(Dispatchers.IO) { res.body?.string().orEmpty() }
+                readBoundedBody(call, res, MAX_RESPONSE_BYTES, cancelledByCoroutine)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AssistantException) {
+                logger.warn(
+                    "assistant body read failed provider=${config.providerKind} kind=${e.kind} elapsedMs=${System.currentTimeMillis() - startedAt}",
+                    secrets = secrets,
+                    sensitiveTexts = sensitiveTexts,
+                )
+                throw e
             } catch (e: IOException) {
-                val mapped = if (e is SocketTimeoutException || e is InterruptedIOException) {
-                    AssistantException(AssistantException.Kind.TIMEOUT, "读取响应超时，可手动重试或继续使用离线回顾", e)
-                } else {
-                    AssistantException(AssistantException.Kind.NETWORK, "读取响应失败，可手动重试或继续使用离线回顾", e)
+                val mapped = when {
+                    cancelledByCoroutine.get() -> AssistantException(AssistantException.Kind.CANCELLED, "请求已取消", e)
+                    e is SocketTimeoutException || e is InterruptedIOException ->
+                        AssistantException(AssistantException.Kind.TIMEOUT, "读取响应超时，可手动重试或继续使用离线回顾", e)
+                    else -> AssistantException(AssistantException.Kind.NETWORK, "读取响应失败，可手动重试或继续使用离线回顾", e)
                 }
                 logger.warn(
                     "assistant body read failed provider=${config.providerKind} kind=${mapped.kind} elapsedMs=${System.currentTimeMillis() - startedAt}",
@@ -411,20 +444,26 @@ class OpenAiCompatibleAssistantClient(
             .readTimeout(seconds, TimeUnit.SECONDS)
             .writeTimeout(seconds, TimeUnit.SECONDS)
             .callTimeout(seconds, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
-    private suspend fun executeCancellable(client: OkHttpClient, request: Request): Response =
+    private suspend fun executeCancellable(client: OkHttpClient, request: Request): Pair<Call, Response> =
         withContext(Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val call = client.newCall(request)
-                cont.invokeOnCancellation { call.cancel() }
+                val cancelledByCoroutine = AtomicBoolean(false)
+                cont.invokeOnCancellation {
+                    cancelledByCoroutine.set(true)
+                    call.cancel()
+                }
                 call.enqueue(
                     object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
                             if (cont.isCancelled) return
                             val mapped = when {
-                                call.isCanceled() -> AssistantException(AssistantException.Kind.CANCELLED, "请求已取消", e)
+                                cancelledByCoroutine.get() -> AssistantException(AssistantException.Kind.CANCELLED, "请求已取消", e)
                                 e is SocketTimeoutException || e is InterruptedIOException ->
                                     AssistantException(AssistantException.Kind.TIMEOUT, "请求超时，可手动重试或继续使用离线回顾", e)
                                 else -> AssistantException(AssistantException.Kind.NETWORK, "网络连接失败，可手动重试或继续使用离线回顾", e)
@@ -437,25 +476,95 @@ class OpenAiCompatibleAssistantClient(
                                 response.close()
                                 return
                             }
-                            cont.resume(response)
+                            cont.resume(call to response)
                         }
                     },
                 )
             }
         }
 
+    private suspend fun readBoundedBody(
+        call: Call,
+        response: Response,
+        maxBytes: Long,
+        cancelledByCoroutine: AtomicBoolean,
+    ): String =
+        withContext(Dispatchers.IO) {
+            val body = response.body ?: return@withContext ""
+            val contentLength = body.contentLength()
+            if (contentLength > maxBytes) {
+                call.cancel()
+                throw AssistantException(AssistantException.Kind.SERVER, "服务返回内容过大，已中止读取")
+            }
+            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    cancelledByCoroutine.set(true)
+                    call.cancel()
+                    runCatching { response.close() }
+                }
+            }
+            try {
+                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                val source = body.source()
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = source.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        call.cancel()
+                        throw AssistantException(AssistantException.Kind.SERVER, "服务返回内容过大，已中止读取")
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toString(charset.name())
+            } finally {
+                handle?.dispose()
+            }
+        }
+
     companion object {
+        internal const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
+        internal fun parseValidEndpoint(endpoint: String): HttpUrl? {
+            val url = endpoint.toHttpUrlOrNull() ?: return null
+            if (url.scheme != "http" && url.scheme != "https") return null
+            if (url.host.isBlank()) return null
+            return url
+        }
+
+        private fun buildEndpointUrl(
+            parsedEndpoint: HttpUrl,
+            replaceChatSuffixWith: String,
+            appendPath: String,
+        ): HttpUrl? {
+            val raw = parsedEndpoint.toString().trimEnd('/')
+            val target = if (raw.endsWith("/chat/completions")) {
+                raw.removeSuffix("/chat/completions") + replaceChatSuffixWith
+            } else {
+                raw + appendPath
+            }
+            return target.toHttpUrlOrNull()
+        }
+
         fun isLikelyLanEndpoint(url: String): Boolean {
-            val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
-            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.endsWith(".local")) {
+            val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return false
+            if (host == "localhost" || host == "::1" || host == "[::1]" || host.endsWith(".local")) {
                 return true
             }
-            if (host.startsWith("10.") || host.startsWith("192.168.")) return true
-            if (host.startsWith("172.")) {
-                val second = host.split('.').getOrNull(1)?.toIntOrNull() ?: return false
-                return second in 16..31
+            val octets = host.split('.')
+            if (octets.size != 4) return false
+            val nums = octets.map { it.toIntOrNull() ?: return false }
+            if (nums.any { it !in 0..255 }) return false
+            return when {
+                nums[0] == 127 -> true
+                nums[0] == 10 -> true
+                nums[0] == 192 && nums[1] == 168 -> true
+                nums[0] == 172 && nums[1] in 16..31 -> true
+                else -> false
             }
-            return false
         }
     }
 }

@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import com.lektvo.reader.R
 import com.lektvo.reader.domain.keepsake.KeepsakeCardModel
 import kotlinx.coroutines.CancellationException
@@ -64,8 +65,9 @@ class AndroidMediaStoreKeepsakeSink(private val context: Context) : KeepsakeExpo
     ) : KeepsakeExportSink.DraftHandle {
         private val resolver = context.contentResolver
         private val uri: Uri = run {
+            val safeName = KeepsakeImageExporter.sanitizeDisplayName(displayName)
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "$displayName.png")
+                put(MediaStore.Images.Media.DISPLAY_NAME, "$safeName.png")
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Lektvo")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -100,7 +102,7 @@ class FileKeepsakeSink(
         if (!directory.exists() && !directory.mkdirs()) {
             throw IOException("无法创建导出目录：${directory.absolutePath}")
         }
-        val safeName = displayName.replace(Regex("[^\\p{L}\\p{N}_-]"), "_").ifBlank { "keepsake" }
+        val safeName = KeepsakeImageExporter.sanitizeDisplayName(displayName)
         val finalFile = File(directory, "$safeName.png")
         val tmpFile = File(directory, ".$safeName.${System.nanoTime()}.tmp")
         return object : KeepsakeExportSink.DraftHandle {
@@ -192,22 +194,41 @@ class KeepsakeImageExporter(
             color = Color.parseColor("#202C27")
             textSize = 40f
         }
-        val reflectionLayout = model.reflection?.let { text ->
-            StaticLayout.Builder.obtain(text, 0, text.length, reflectionPaint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(16f, 1f)
-                .build()
-        }
-
         val fieldRows = (model.fields.size + 1) / 2
-        val baseHeight = 240 +
+        val nonReflectionHeight = 240 +
             titleLayout.height +
             (if (model.bookAuthor != null) 64 else 0) +
             100 +
             fieldRows * 124 +
-            (if (reflectionLayout != null) 120 + reflectionLayout.height else 0) +
             180
-        val heightPx = baseHeight.coerceAtLeast(960)
+        val maxReflectionHeight = (MAX_BITMAP_HEIGHT - nonReflectionHeight - 120).coerceAtLeast(160)
+        val reflectionLayout = model.reflection?.let { text ->
+            val full = StaticLayout.Builder.obtain(text, 0, text.length, reflectionPaint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(16f, 1f)
+                .build()
+            if (full.height <= maxReflectionHeight) {
+                full
+            } else {
+                var fittingLines = 1
+                for (line in 0 until full.lineCount) {
+                    if (full.getLineBottom(line) <= maxReflectionHeight) {
+                        fittingLines = line + 1
+                    } else {
+                        break
+                    }
+                }
+                StaticLayout.Builder.obtain(text, 0, text.length, reflectionPaint, contentWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(16f, 1f)
+                    .setMaxLines(fittingLines)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+            }
+        }
+
+        val baseHeight = nonReflectionHeight + (if (reflectionLayout != null) 120 + reflectionLayout.height else 0)
+        val heightPx = baseHeight.coerceIn(960, MAX_BITMAP_HEIGHT)
 
         val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -327,8 +348,17 @@ class KeepsakeImageExporter(
     }
 
     companion object {
+        internal const val MAX_BITMAP_HEIGHT = 4096
+
         fun defaultFileName(model: KeepsakeCardModel): String =
-            "lektvo_${model.bookTitle}_${model.roundLabel}"
+            sanitizeDisplayName("lektvo_${model.bookTitle}_${model.roundLabel}")
+
+        internal fun sanitizeDisplayName(raw: String): String =
+            raw.replace(Regex("[^\\p{L}\\p{N}_-]"), "_")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+                .take(80)
+                .ifBlank { "keepsake" }
 
         private fun isOutOfSpace(io: IOException): Boolean {
             val msg = (io.message ?: "") + " " + (io.cause?.message ?: "")

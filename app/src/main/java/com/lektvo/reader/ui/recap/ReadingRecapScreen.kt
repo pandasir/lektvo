@@ -108,12 +108,18 @@ fun ReadingRecapScreen(
     fun openCitation(citation: AssistantCitation) {
         scope.launch {
             lookbackNotice = null
+            val resolved = app.readingAssistant.resolveCitationForLookback(bookId, citation)
+            if (resolved == null) {
+                lookbackNotice = "该出处对应的原文已失效或未在当前已读范围内"
+                return@launch
+            }
+            val (verifiedOrdinal, verifiedStart) = resolved
             val anchor = TextAnchor(
                 chapterKey = citation.chapterKey,
                 chapterTitle = citation.chapterTitle,
-                chapterOrdinal = citation.chapterOrdinal,
+                chapterOrdinal = verifiedOrdinal,
                 fingerprint = citation.fingerprint,
-                start = citation.start,
+                start = verifiedStart,
                 endExclusive = citation.endExclusive,
                 excerpt = citation.quote,
                 before = "",
@@ -447,10 +453,8 @@ fun ReadingRecapScreen(
 
     editor?.let { record ->
         MemoryEditor(record, { editor = null }) { updated ->
-            scope.launch {
-                app.readingMemory.save(updated, editing = true)
-                editor = null
-            }
+            app.readingMemory.save(updated, editing = true)
+            recap = app.readingMemory.recap(bookId)
         }
     }
 }

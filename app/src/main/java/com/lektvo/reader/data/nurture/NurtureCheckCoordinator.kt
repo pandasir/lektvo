@@ -57,6 +57,7 @@ class AndroidNurtureNotifier(private val context: Context) : NurtureNotifier {
         ensureChannel()
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_NURTURE_BOOK_ID, bookId)
         }
         val pending = PendingIntent.getActivity(
             context,
@@ -65,7 +66,7 @@ class AndroidNurtureNotifier(private val context: Context) : NurtureNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("《$bookTitle》已养好")
             .setContentText("已攒 $accumulatedChapters 章，可以续读或回顾前情。")
             .setContentIntent(pending)
@@ -90,9 +91,10 @@ class AndroidNurtureNotifier(private val context: Context) : NurtureNotifier {
 
     private fun tagFor(bookId: String): String = "nurture:$bookId"
 
-    private companion object {
-        const val CHANNEL_ID = "nurture_reached"
-        const val NOTIFICATION_ID = 3001
+    companion object {
+        const val EXTRA_NURTURE_BOOK_ID = "com.lektvo.reader.extra.NURTURE_BOOK_ID"
+        private const val CHANNEL_ID = "nurture_reached"
+        private const val NOTIFICATION_ID = 3001
     }
 }
 

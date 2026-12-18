@@ -221,6 +221,51 @@ class ReadingMemoryRepositoryTest {
         assertEquals(1, db.readingMemoryDao().records("second", 1).size)
     }
 
+    @Test
+    fun sessionChapterMergesContiguousViewportsAndConfirmedAliasMatchesLowercaseClue() = runTest {
+        val text = "前半页留下玉佩伏笔。中间一段过渡正文。后半页到达山门。"
+        val chapters = seed("session-merge", listOf(text))
+        val fp = chapterFingerprint(text)
+        val anchor = memory.makeAnchor(chapters[0], fp, text, TextRange(5, 7))
+        val clue = record("session-merge", anchor).copy(
+            id = "clue-char",
+            kind = "clue",
+            category = "人物",
+            keywords = "萧炎\n炎帝",
+        )
+        memory.save(clue, editing = false)
+
+        assertEquals(listOf("萧炎\n炎帝"), memory.confirmedCharacterAliasGroups("session-merge"))
+
+        val firstEnd = 10
+        val secondStart = 10
+        memory.recordReading(
+            com.lektvo.reader.domain.memory.ReadingCheckpoint(
+                sessionId = "s-merge",
+                round = 1,
+                step = 1,
+                durationMs = 5_000L,
+                endedAt = 10_000L,
+                viewport = com.lektvo.reader.domain.memory.ReadingViewport(chapters[0], fp, TextRange(0, firstEnd)),
+            ),
+        )
+        memory.recordReading(
+            com.lektvo.reader.domain.memory.ReadingCheckpoint(
+                sessionId = "s-merge",
+                round = 1,
+                step = 2,
+                durationMs = 10_000L,
+                endedAt = 20_000L,
+                viewport = com.lektvo.reader.domain.memory.ReadingViewport(chapters[0], fp, TextRange(secondStart, text.length)),
+            ),
+        )
+
+        val recap = memory.recap("session-merge", now = 30_000L)
+        assertNotNull(recap)
+        assertEquals(text, recap!!.segments.single().text)
+        assertEquals(listOf("clue-char"), recap.memories.map { it.id })
+    }
+
     private suspend fun mark(chapter: Chapter, text: String, range: TextRange = TextRange(0, text.length)) {
         memory.recordVisible(chapter, chapterFingerprint(text), range)
     }

@@ -159,6 +159,82 @@ class AssistantClientTest {
         assertFalse(logs.any { it.contains("sk-12345678") || it.contains("玉佩在哪") })
     }
 
+    @Test
+    fun malformedEndpointsAndSpoofedLanHostsNeverCrash() = runTest {
+        for (badUrl in listOf("http://", "https://", "https://bad host/v1", "http://:11434/v1")) {
+            val badConfig = AssistantConfig(
+                enabled = true,
+                confirmed = true,
+                providerKind = AssistantProviderKind.OPENAI_COMPATIBLE,
+                endpoint = badUrl,
+                modelName = "gpt-4o-mini",
+            )
+            assertTrue(
+                "Malformed URL '$badUrl' should return Unavailable",
+                client.checkAvailability(badConfig, null) is AssistantAvailability.Unavailable,
+            )
+            try {
+                client.generateChapterSummary(badConfig, null, "第一章", sampleEvidence(), emptyMap())
+                fail("Expected INVALID_CONFIG for '$badUrl'")
+            } catch (e: AssistantException) {
+                assertEquals(AssistantException.Kind.INVALID_CONFIG, e.kind)
+            }
+        }
+        assertFalse(OpenAiCompatibleAssistantClient.isLikelyLanEndpoint("http://10.attacker.com/v1"))
+        assertFalse(OpenAiCompatibleAssistantClient.isLikelyLanEndpoint("http://192.168.evil.com/v1"))
+        assertTrue(OpenAiCompatibleAssistantClient.isLikelyLanEndpoint("http://192.168.1.10:11434/v1"))
+        assertTrue(OpenAiCompatibleAssistantClient.isLikelyLanEndpoint("http://10.0.0.5:8080/v1"))
+        assertTrue(OpenAiCompatibleAssistantClient.isLikelyLanEndpoint("http://172.16.0.2/v1"))
+        assertFalse(OpenAiCompatibleAssistantClient.isLikelyLanEndpoint("http://172.32.0.2/v1"))
+    }
+
+    @Test
+    fun rejectsCleartextPublicHttpRedirectsAndKeepsEarlyHighScoringEvidence() = runTest {
+        val cleartextPublic = AssistantConfig(
+            enabled = true,
+            confirmed = true,
+            providerKind = AssistantProviderKind.OPENAI_COMPATIBLE,
+            endpoint = "http://api.openai.com/v1",
+            modelName = "gpt-4o-mini",
+        )
+        assertTrue(client.checkAvailability(cleartextPublic, "sk-test") is AssistantAvailability.Unavailable)
+        try {
+            client.generateChapterSummary(cleartextPublic, "sk-test", "第一章", sampleEvidence(), emptyMap())
+            fail("Expected INVALID_CONFIG for cleartext public http")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.INVALID_CONFIG, e.kind)
+        }
+
+        // 不跟随重定向（防止泄露 Authorization 或绕过局域网边界）
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://evil.example.com/v1/models"))
+        val redirectConfig = AssistantConfig(
+            enabled = true,
+            confirmed = true,
+            providerKind = AssistantProviderKind.OPENAI_COMPATIBLE,
+            endpoint = server.url("/v1").toString(),
+            modelName = "gpt-4o-mini",
+        )
+        assertTrue(client.checkAvailability(redirectConfig, "sk-test") is AssistantAvailability.Unavailable)
+
+        // 问答证据筛选：早期高分片段不应被 takeLast(maxChunks) 截断
+        val chunks = (1..20).map { i ->
+            EvidenceChunk(
+                id = "E$i",
+                chapterKey = "txt:$i",
+                chapterTitle = "第${i}章",
+                chapterOrdinal = i,
+                fingerprint = "fp$i",
+                start = 0,
+                endExclusive = 20,
+                text = if (i == 1) "药老在纳戒中苏醒并传授焚诀。" else "普通日常赶路描写片段第${i}段。",
+            )
+        }
+        val selected = com.lektvo.reader.domain.assistant.selectEvidenceForQuestion("焚诀和药老在哪里出现？", chunks, maxChunks = 6)
+        assertEquals(6, selected.size)
+        assertTrue("早期高分片段 E1 必须保留，实际：${selected.map { it.id }}", selected.any { it.id == "E1" })
+        assertTrue("最新片段 E20 也应保留", selected.any { it.id == "E20" })
+    }
+
     private fun sampleEvidence() = listOf(
         EvidenceChunk(
             id = "E1",

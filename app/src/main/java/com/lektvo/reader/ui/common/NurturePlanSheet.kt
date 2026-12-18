@@ -8,9 +8,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +40,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import com.lektvo.reader.domain.nurture.TocClassifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +70,7 @@ fun NurturePlanSheet(
     onRecap: () -> Unit = {},
 ) {
     val app = LocalAppContainer.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val plan by remember(bookId) { app.serialNurture.observeLatestPlan(bookId) }
         .collectAsStateWithLifecycle(initialValue = null)
@@ -67,9 +80,18 @@ fun NurturePlanSheet(
     val activePlan = plan?.takeIf { it.isActiveOrReached }
     var insights by remember(bookId) { mutableStateOf<com.lektvo.reader.data.SerialNurtureRepository.NurtureInsights?>(null) }
     var availability by remember(bookId) { mutableStateOf<Map<NurtureTargetKind, String?>>(emptyMap()) }
+    var permissionNotice by remember { mutableStateOf<String?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        permissionNotice = if (granted) null else "未授予通知权限，达标后仍可在书架查看提示"
+    }
     LaunchedEffect(bookId, activePlan?.updatedAt, chapters.size) {
         insights = app.serialNurture.insights(bookId)
-        availability = app.serialNurture.availableTargets(bookId, hasCompletionSignal = false)
+        val book = app.books.find(bookId)
+        val source = book?.sourceId?.let { app.sources.bookSource(it) }
+        val hasCompletionSignal = !source?.bookInfo?.kind.isNullOrBlank()
+        availability = app.serialNurture.availableTargets(bookId, hasCompletionSignal = hasCompletionSignal)
     }
     var targetKind by remember(activePlan?.planRound, activePlan?.targetKind) {
         mutableStateOf(activePlan?.targetKind ?: NurtureTargetKind.CHAPTERS)
@@ -117,6 +139,7 @@ fun NurturePlanSheet(
     var refreshing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pickingRelocate by remember { mutableStateOf(false) }
+    var relocateQuery by remember(bookId) { mutableStateOf("") }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -171,14 +194,42 @@ fun NurturePlanSheet(
             }
 
             if (pickingRelocate && chapters.isNotEmpty()) {
-                Text("选择新的起点章节", style = MaterialTheme.typography.titleSmall)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    chapters.take(30).forEach { chapter ->
+                Text("选择新的起点章节（共 ${chapters.size} 章）", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = relocateQuery,
+                    onValueChange = { relocateQuery = it },
+                    label = { Text("按章名或序号筛选") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val filteredChapters = remember(chapters, relocateQuery) {
+                    val q = relocateQuery.trim()
+                    if (q.isEmpty()) chapters
+                    else chapters.filter {
+                        it.title.contains(q, ignoreCase = true) || "${it.ordinal + 1}".contains(q)
+                    }
+                }
+                val relocateListState = rememberLazyListState()
+                LaunchedEffect(pickingRelocate, relocateQuery, activePlan?.startOrdinal) {
+                    if (relocateQuery.isBlank() && filteredChapters.isNotEmpty()) {
+                        val hint = (activePlan?.startOrdinal ?: 0).coerceIn(0, filteredChapters.lastIndex)
+                        relocateListState.scrollToItem(hint)
+                    }
+                }
+                LazyColumn(
+                    state = relocateListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(filteredChapters, key = { it.ordinal }) { chapter ->
                         TextButton(
                             onClick = {
                                 scope.launch {
                                     app.serialNurture.relocateStart(bookId, chapter.ordinal)
                                     pickingRelocate = false
+                                    relocateQuery = ""
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -294,10 +345,31 @@ fun NurturePlanSheet(
                     )
                 }
                 NurtureTargetKind.VOLUME_END -> {
+                    val detectedVolumes = remember(chapters) {
+                        chapters.filter { TocClassifier.isVolumeTitle(it.title) }
+                            .map { it.title.trim() }
+                            .distinct()
+                            .takeLast(6)
+                    }
+                    if (detectedVolumes.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            detectedVolumes.forEach { vol ->
+                                FilterChip(
+                                    selected = volumeNameInput.trim() == vol,
+                                    onClick = { volumeNameInput = vol; errorMessage = null },
+                                    label = { Text(vol) },
+                                    colors = lektvoFilterChipColors(),
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = volumeNameInput,
                         onValueChange = { volumeNameInput = it; errorMessage = null },
-                        label = { Text("目标卷名关键词（如：第一卷）") },
+                        label = { Text("目标卷名关键词（必填，如：第一卷）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -324,7 +396,26 @@ fun NurturePlanSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
+                Switch(
+                    checked = reminderEnabled,
+                    onCheckedChange = { want ->
+                        reminderEnabled = want
+                        if (want && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        } else if (!want) {
+                            permissionNotice = null
+                        }
+                    },
+                )
+            }
+            permissionNotice?.let { notice ->
+                Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Row(
@@ -377,13 +468,17 @@ fun NurturePlanSheet(
                             errorMessage = "请输入有效的正整数目标"
                             return@Button
                         }
+                        if (targetKind == NurtureTargetKind.VOLUME_END && volumeNameInput.isBlank()) {
+                            errorMessage = "请填写目标卷名关键词"
+                            return@Button
+                        }
                         scope.launch {
                             runCatching {
                                 app.serialNurture.startOrEditPlan(
                                     bookId = bookId,
                                     targetKind = targetKind,
                                     targetValue = value,
-                                    targetVolumeName = volumeNameInput.takeIf { targetKind == NurtureTargetKind.VOLUME_END && it.isNotBlank() },
+                                    targetVolumeName = volumeNameInput.trim().takeIf { targetKind == NurtureTargetKind.VOLUME_END && it.isNotEmpty() },
                                     reminderEnabled = reminderEnabled,
                                 )
                             }.onSuccess {
@@ -405,13 +500,17 @@ fun NurturePlanSheet(
                                 errorMessage = "请输入有效的正整数目标"
                                 return@OutlinedButton
                             }
+                            if (targetKind == NurtureTargetKind.VOLUME_END && volumeNameInput.isBlank()) {
+                                errorMessage = "请填写目标卷名关键词"
+                                return@OutlinedButton
+                            }
                             scope.launch {
                                 runCatching {
                                     app.serialNurture.startNewRound(
                                         bookId = bookId,
                                         targetKind = targetKind,
                                         targetValue = value,
-                                        targetVolumeName = volumeNameInput.takeIf { targetKind == NurtureTargetKind.VOLUME_END && it.isNotBlank() },
+                                        targetVolumeName = volumeNameInput.trim().takeIf { targetKind == NurtureTargetKind.VOLUME_END && it.isNotEmpty() },
                                         reminderEnabled = reminderEnabled,
                                     )
                                 }.onSuccess {

@@ -144,4 +144,22 @@ class KeepsakeImageExporterTest {
         assertTrue(exportedFile.exists() && exportedFile.length() > 0L)
         assertTrue(exportDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
     }
+
+    @Test
+    fun longReflectionCapsBitmapHeightAndSanitizesDisplayName() {
+        val huge = sampleKeepsake.copy(
+            bookTitle = "剑来/番外:第一章?*<test>",
+            reflection = "这是一段超长读后感，用于验证导出位图高度受控不会触发 OOM。\n".repeat(400),
+        )
+        val model = buildKeepsakeCardModel(huge, hideReflection = false, zone = ZoneOffset.UTC)
+        val fileName = KeepsakeImageExporter.defaultFileName(model)
+        assertTrue("文件名不应包含非法路径字符：$fileName", !fileName.contains('/') && !fileName.contains(':') && !fileName.contains('*'))
+
+        val bmp = exporter.renderBitmap(model)
+        try {
+            assertTrue("位图高度应限制在上限内，实际：${bmp.height}", bmp.height <= KeepsakeImageExporter.MAX_BITMAP_HEIGHT)
+        } finally {
+            bmp.recycle()
+        }
+    }
 }

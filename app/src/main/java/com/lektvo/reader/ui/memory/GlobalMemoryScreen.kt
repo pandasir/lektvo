@@ -19,7 +19,6 @@ import com.lektvo.reader.data.db.ReadingMemoryEntity
 import com.lektvo.reader.ui.common.LocalAppContainer
 import com.lektvo.reader.ui.common.lektvoFilterChipColors
 import com.lektvo.reader.ui.reader.MemoryEditor
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -27,21 +26,31 @@ fun GlobalMemoryScreen(onBack: () -> Unit, onOpenBook: (String) -> Unit) {
     val app = LocalAppContainer.current
     val records by app.readingMemory.observeAll().collectAsStateWithLifecycle(emptyList())
     val books by app.books.observeShelf().collectAsStateWithLifecycle(emptyList())
-    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            kotlinx.coroutines.delay(120)
+            debouncedQuery = query
+        }
+    }
     var filter by rememberSaveable { mutableStateOf("全部") }
     var editor by remember { mutableStateOf<ReadingMemoryEntity?>(null) }
     val names = remember(books) { books.associate { it.book.id to it.book.title } }
-    val visible = records.filter { record ->
-        val matchesQuery = query.isBlank() ||
-            record.keywords.contains(query, true) ||
-            record.note.contains(query, true) ||
-            record.anchor.excerpt.contains(query, true)
-        val matchesFilter = filter == "全部" ||
-            (filter == "留意" && record.kind == "clue" && record.archivedAt == null) ||
-            (filter == "眉批" && record.kind == "note") ||
-            (filter == "已揭晓" && record.archivedAt != null)
-        matchesQuery && matchesFilter
+    val visible = remember(records, debouncedQuery, filter) {
+        records.filter { record ->
+            val matchesQuery = debouncedQuery.isBlank() ||
+                record.keywords.contains(debouncedQuery, true) ||
+                record.note.contains(debouncedQuery, true) ||
+                record.anchor.excerpt.contains(debouncedQuery, true)
+            val matchesFilter = filter == "全部" ||
+                (filter == "留意" && record.kind == "clue" && record.archivedAt == null) ||
+                (filter == "眉批" && record.kind == "note") ||
+                (filter == "已揭晓" && record.archivedAt != null)
+            matchesQuery && matchesFilter
+        }
     }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
@@ -164,7 +173,7 @@ fun GlobalMemoryScreen(onBack: () -> Unit, onOpenBook: (String) -> Unit) {
     }
     editor?.let { record ->
         MemoryEditor(record, { editor = null }) { updated ->
-            scope.launch { app.readingMemory.save(updated, editing = true); editor = null }
+            app.readingMemory.save(updated, editing = true)
         }
     }
 }

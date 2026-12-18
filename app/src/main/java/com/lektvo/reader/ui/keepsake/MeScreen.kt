@@ -356,8 +356,8 @@ internal fun formatReadingDuration(durationMs: Long): String {
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
     return when {
-        hours > 0 && minutes > 0 -> "${hours}小时${minutes}分"
-        hours > 0 -> "${hours}小时"
-        else -> "${minutes}分钟"
+        hours > 0 && minutes > 0 -> "$hours 小时 $minutes 分"
+        hours > 0 -> "$hours 小时"
+        else -> "$minutes 分钟"
     }
 }

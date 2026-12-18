@@ -1,5 +1,6 @@
 package com.lektvo.reader.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,16 +9,24 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -27,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,10 +47,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lektvo.reader.R
 import com.lektvo.reader.data.AppearanceMode
 import com.lektvo.reader.domain.assistant.AssistantProviderKind
+import com.lektvo.reader.domain.assistant.partitionAssistantModels
 import com.lektvo.reader.ui.common.SegmentedPills
 import com.lektvo.reader.ui.common.containerViewModel
 import com.lektvo.reader.ui.common.theme.Spacing
@@ -57,9 +70,14 @@ fun SettingsScreen(
     var licenseOpen by remember { mutableStateOf(false) }
     var confirmAssistantOpen by remember { mutableStateOf(false) }
     var assistantConfigOpen by remember { mutableStateOf(false) }
+    var modelPickerOpen by remember { mutableStateOf(false) }
     var endpointDraft by remember { mutableStateOf(state.assistantConfig.endpoint) }
     var modelDraft by remember { mutableStateOf(state.assistantConfig.modelName) }
     var apiKeyDraft by remember { mutableStateOf("") }
+
+    val currentModelsCacheKey = viewModel.modelsCacheKey(state.assistantConfig.providerKind, endpointDraft)
+    val hasValidCachedModels = state.assistantModels.isNotEmpty() &&
+        state.assistantModelsCacheKey == currentModelsCacheKey
 
     val showAssistantConfig = assistantConfigOpen ||
         state.assistantConfig.isReadyForRequests() ||
@@ -111,6 +129,20 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { confirmAssistantOpen = false }) { Text("暂不启用") }
             },
+        )
+    }
+
+    if (modelPickerOpen && state.assistantConfig.providerKind != AssistantProviderKind.ON_DEVICE) {
+        AssistantModelPickerSheet(
+            models = if (hasValidCachedModels) state.assistantModels else emptyList(),
+            selectedModel = modelDraft.trim(),
+            fetching = state.assistantFetchingModels,
+            onRefresh = { viewModel.fetchAssistantModels(endpointDraft, apiKeyDraft) },
+            onSelect = { selected ->
+                modelDraft = selected
+                modelPickerOpen = false
+            },
+            onDismiss = { modelPickerOpen = false },
         )
     }
 
@@ -265,6 +297,27 @@ fun SettingsScreen(
                             ) {
                                 Text("保存地址")
                             }
+                            OutlinedButton(
+                                enabled = !state.assistantFetchingModels,
+                                onClick = {
+                                    assistantConfigOpen = true
+                                    if (hasValidCachedModels) {
+                                        modelPickerOpen = true
+                                    } else {
+                                        viewModel.fetchAssistantModels(endpointDraft, apiKeyDraft) {
+                                            modelPickerOpen = true
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    when {
+                                        state.assistantFetchingModels -> "正在获取…"
+                                        hasValidCachedModels -> "选择模型（${state.assistantModels.size}）"
+                                        else -> "获取模型"
+                                    },
+                                )
+                            }
                         }
                         Spacer(Modifier.height(Spacing.sm))
                         OutlinedTextField(
@@ -291,7 +344,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(Spacing.sm))
                     OutlinedButton(
-                        onClick = { viewModel.testAssistantConnection(endpointDraft, modelDraft) },
+                        onClick = { viewModel.testAssistantConnection(endpointDraft, modelDraft, apiKeyDraft) },
                         enabled = !state.assistantTesting,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -364,6 +417,211 @@ private fun InfoRow(label: String, value: String) {
             modifier = Modifier.weight(1f),
         )
         Text(text = value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AssistantModelPickerSheet(
+    models: List<String>,
+    selectedModel: String,
+    fetching: Boolean,
+    onRefresh: () -> Unit,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    var otherExpanded by remember { mutableStateOf(false) }
+    val partitioned = remember(models) { partitionAssistantModels(models) }
+    val trimmedQuery = query.trim()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.xl)
+                .padding(bottom = Spacing.xl),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "选择模型",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    enabled = !fetching,
+                    onClick = onRefresh,
+                ) {
+                    Text(if (fetching) "刷新中…" else "刷新")
+                }
+            }
+            Spacer(Modifier.height(Spacing.sm))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("搜索模型名称…") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(Spacing.md))
+
+            if (trimmedQuery.isNotEmpty()) {
+                val filteredChat = remember(partitioned, trimmedQuery) {
+                    partitioned.chatModels.filter { it.contains(trimmedQuery, ignoreCase = true) }
+                }
+                val filteredOther = remember(partitioned, trimmedQuery) {
+                    partitioned.otherModels.filter { it.contains(trimmedQuery, ignoreCase = true) }
+                }
+                if (filteredChat.isEmpty() && filteredOther.isEmpty()) {
+                    Text(
+                        text = "未找到匹配的模型，可关闭后手动输入模型名称",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = Spacing.lg),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                    ) {
+                        items(filteredChat, key = { "chat:$it" }) { model ->
+                            ModelPickerRow(
+                                model = model,
+                                selected = model == selectedModel,
+                                onClick = { onSelect(model) },
+                            )
+                        }
+                        if (filteredOther.isNotEmpty()) {
+                            item(key = "search-other-header") {
+                                if (filteredChat.isNotEmpty()) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.xs))
+                                }
+                                Text(
+                                    text = "其他模型（非对话）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = Spacing.xs),
+                                )
+                            }
+                            items(filteredOther, key = { "other:$it" }) { model ->
+                                ModelPickerRow(
+                                    model = model,
+                                    selected = model == selectedModel,
+                                    onClick = { onSelect(model) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                ) {
+                    if (partitioned.chatModels.isEmpty() && partitioned.otherModels.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                text = if (fetching) "正在获取模型列表…" else "暂无可用模型，请点击刷新或手动输入",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = Spacing.lg),
+                            )
+                        }
+                    } else {
+                        items(partitioned.chatModels, key = { "chat:$it" }) { model ->
+                            ModelPickerRow(
+                                model = model,
+                                selected = model == selectedModel,
+                                onClick = { onSelect(model) },
+                            )
+                        }
+                        if (partitioned.otherModels.isNotEmpty()) {
+                            item(key = "other-toggle") {
+                                if (partitioned.chatModels.isNotEmpty()) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.xs))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { otherExpanded = !otherExpanded }
+                                        .padding(vertical = Spacing.md),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "其他模型（非对话 · ${partitioned.otherModels.size} 个）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = if (otherExpanded) "收起" else "展开",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            if (otherExpanded) {
+                                items(partitioned.otherModels, key = { "other:$it" }) { model ->
+                                    ModelPickerRow(
+                                        model = model,
+                                        selected = model == selectedModel,
+                                        onClick = { onSelect(model) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelPickerRow(
+    model: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = Spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = model,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = "已选择",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 

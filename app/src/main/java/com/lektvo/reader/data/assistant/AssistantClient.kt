@@ -49,6 +49,8 @@ import kotlin.coroutines.resumeWithException
 interface AssistantClient {
     suspend fun checkAvailability(config: AssistantConfig, apiKey: String?): AssistantAvailability
 
+    suspend fun fetchModels(config: AssistantConfig, apiKey: String?): List<String> = emptyList()
+
     suspend fun generateChapterSummary(
         config: AssistantConfig,
         apiKey: String?,
@@ -116,6 +118,13 @@ class OnDeviceAssistantClient(
     override suspend fun checkAvailability(config: AssistantConfig, apiKey: String?): AssistantAvailability =
         runtime.checkSupport()
 
+    override suspend fun fetchModels(config: AssistantConfig, apiKey: String?): List<String> {
+        throw AssistantException(
+            AssistantException.Kind.UNSUPPORTED_DEVICE,
+            "设备端模式暂不支持获取远端模型列表",
+        )
+    }
+
     override suspend fun generateChapterSummary(
         config: AssistantConfig,
         apiKey: String?,
@@ -163,39 +172,107 @@ class OpenAiCompatibleAssistantClient(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     override suspend fun checkAvailability(config: AssistantConfig, apiKey: String?): AssistantAvailability {
-        val endpoint = config.endpoint.trim().trimEnd('/')
-        if (endpoint.isEmpty() || (!endpoint.startsWith("http://") && !endpoint.startsWith("https://"))) {
-            return AssistantAvailability.Unavailable("请先填写以 http:// 或 https:// 开头的服务地址")
+        return try {
+            val (code, body) = executeModelsGet(config, apiKey, logTag = "check")
+            val models = parseModelIds(body)
+            val detail = if (models.isNotEmpty()) {
+                "服务可用（HTTP $code，获取到 ${models.size} 个模型）"
+            } else {
+                "服务可用（HTTP $code）"
+            }
+            AssistantAvailability.Available(detail = detail, models = models)
+        } catch (e: AssistantException) {
+            AssistantAvailability.Unavailable(e.message ?: "服务不可用")
         }
-        val parsedEndpoint = parseValidEndpoint(endpoint)
-            ?: return AssistantAvailability.Unavailable("服务地址格式无效，请检查后重试")
-        if (config.providerKind == AssistantProviderKind.LAN && !isLikelyLanEndpoint(endpoint)) {
-            return AssistantAvailability.Unavailable("局域网模式仅允许本机或局域网地址，公网地址请切换到兼容接口")
-        }
-        if (parsedEndpoint.scheme == "http" && !isLikelyLanEndpoint(endpoint)) {
-            return AssistantAvailability.Unavailable("公网接口仅允许 https:// 加密连接，请更换地址或切换到局域网模式")
-        }
-        val modelsUrl = buildEndpointUrl(parsedEndpoint, replaceChatSuffixWith = "/models", appendPath = "/models")
-            ?: return AssistantAvailability.Unavailable("服务地址格式无效，请检查后重试")
+    }
+
+    override suspend fun fetchModels(config: AssistantConfig, apiKey: String?): List<String> {
+        val (_, body) = executeModelsGet(config, apiKey, logTag = "models", notFoundAsUnsupported = true)
+        return parseModelIds(body)
+    }
+
+    private suspend fun executeModelsGet(
+        config: AssistantConfig,
+        apiKey: String?,
+        logTag: String,
+        notFoundAsUnsupported: Boolean = false,
+    ): Pair<Int, String> {
+        val modelsUrl = resolveModelsUrl(config)
         val client = clientFor(config)
         val reqBuilder = Request.Builder().url(modelsUrl).get()
         if (!apiKey.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
-        return try {
-            val (_, response) = executeCancellable(client, reqBuilder.build())
-            response.use { res ->
-                logger.info("assistant check provider=${config.providerKind} status=${res.code}")
-                when {
-                    res.isSuccessful -> AssistantAvailability.Available("服务可用（HTTP ${res.code}）")
-                    res.code in 300..399 -> AssistantAvailability.Unavailable("服务返回重定向（HTTP ${res.code}），请填写最终接口地址")
-                    res.code == 401 || res.code == 403 -> AssistantAvailability.Unavailable("认证失败（HTTP ${res.code}），请检查 API 密钥")
-                    else -> AssistantAvailability.Unavailable("服务返回异常状态（HTTP ${res.code}）")
+        val (call, response) = executeCancellable(client, reqBuilder.build())
+        return response.use { res ->
+            logger.info("assistant $logTag provider=${config.providerKind} status=${res.code}")
+            when {
+                res.isSuccessful -> {
+                    val body = readBoundedBody(call, res, MAX_RESPONSE_BYTES, AtomicBoolean(false))
+                    res.code to body
                 }
+                res.code in 300..399 -> throw AssistantException(
+                    AssistantException.Kind.SERVER,
+                    "服务返回重定向（HTTP ${res.code}），请填写最终接口地址",
+                )
+                res.code == 401 || res.code == 403 -> throw AssistantException(
+                    AssistantException.Kind.AUTH,
+                    "认证失败（HTTP ${res.code}），请检查 API 密钥",
+                )
+                res.code == 404 && notFoundAsUnsupported -> throw AssistantException(
+                    AssistantException.Kind.SERVER,
+                    "该服务未提供模型列表接口（HTTP 404），请手动输入模型名称",
+                )
+                else -> throw AssistantException(
+                    AssistantException.Kind.SERVER,
+                    "服务返回异常状态（HTTP ${res.code}）",
+                )
             }
-        } catch (e: AssistantException) {
-            AssistantAvailability.Unavailable(e.message ?: "服务不可用")
         }
+    }
+
+    private fun resolveModelsUrl(config: AssistantConfig): HttpUrl {
+        val endpoint = config.endpoint.trim().trimEnd('/')
+        if (endpoint.isEmpty() || (!endpoint.startsWith("http://") && !endpoint.startsWith("https://"))) {
+            throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "请先填写以 http:// 或 https:// 开头的服务地址")
+        }
+        val parsedEndpoint = parseValidEndpoint(endpoint)
+            ?: throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "服务地址格式无效，请检查后重试")
+        if (config.providerKind == AssistantProviderKind.LAN && !isLikelyLanEndpoint(endpoint)) {
+            throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "局域网模式仅允许本机或局域网地址，公网地址请切换到兼容接口")
+        }
+        if (parsedEndpoint.scheme == "http" && !isLikelyLanEndpoint(endpoint)) {
+            throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "公网接口仅允许 https:// 加密连接，请更换地址或切换到局域网模式")
+        }
+        return buildEndpointUrl(parsedEndpoint, replaceChatSuffixWith = "/models", appendPath = "/models")
+            ?: throw AssistantException(AssistantException.Kind.INVALID_CONFIG, "服务地址格式无效，请检查后重试")
+    }
+
+    private fun parseModelIds(body: String): List<String> {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return emptyList()
+        val array = when (root) {
+            is JsonObject -> (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray)
+            is JsonArray -> root
+            else -> null
+        } ?: return emptyList()
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        for (el in array) {
+            val id = when (el) {
+                is JsonPrimitive -> if (el.isString) el.contentOrNull?.trim() else null
+                is JsonObject -> {
+                    val raw = (el["id"] as? JsonPrimitive)?.contentOrNull
+                        ?: (el["name"] as? JsonPrimitive)?.contentOrNull
+                    raw?.trim()
+                }
+                else -> null
+            }
+            if (!id.isNullOrEmpty() && seen.add(id)) {
+                result += id
+            }
+        }
+        result.sortWith(compareBy<String>({ it.lowercase() }, { it }))
+        return result
     }
 
     override suspend fun generateChapterSummary(
@@ -578,6 +655,12 @@ class CompositeAssistantClient(
         when (config.providerKind) {
             AssistantProviderKind.ON_DEVICE -> onDevice.checkAvailability(config, null)
             AssistantProviderKind.LAN, AssistantProviderKind.OPENAI_COMPATIBLE -> remote.checkAvailability(config, apiKey)
+        }
+
+    override suspend fun fetchModels(config: AssistantConfig, apiKey: String?): List<String> =
+        when (config.providerKind) {
+            AssistantProviderKind.ON_DEVICE -> onDevice.fetchModels(config, null)
+            AssistantProviderKind.LAN, AssistantProviderKind.OPENAI_COMPATIBLE -> remote.fetchModels(config, apiKey)
         }
 
     override suspend fun generateChapterSummary(

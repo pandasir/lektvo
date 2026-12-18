@@ -235,6 +235,108 @@ class AssistantClientTest {
         assertTrue("最新片段 E20 也应保留", selected.any { it.id == "E20" })
     }
 
+    @Test
+    fun fetchModelsParsesOpenAiAndFallbackFormatsAndRespectsSecurity() = runTest {
+        // 1. 设备端不发网络请求
+        val onDeviceConfig = AssistantConfig(providerKind = AssistantProviderKind.ON_DEVICE)
+        try {
+            client.fetchModels(onDeviceConfig, null)
+            fail("Expected UNSUPPORTED_DEVICE")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.UNSUPPORTED_DEVICE, e.kind)
+        }
+        assertEquals(0, server.requestCount)
+
+        // 2. 标准 OpenAI data[].id 格式 + Bearer 鉴权 + 日志脱敏 + /chat/completions 自动替换
+        val apiKey = "sk-fetch-secret-987654"
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"data":[{"id":"qwen2.5:14b"},{"id":"deepseek-chat"},{"id":"qwen2.5:14b"},{"id":"  "}]}""",
+            ),
+        )
+        val compatConfig = AssistantConfig(
+            providerKind = AssistantProviderKind.OPENAI_COMPATIBLE,
+            endpoint = server.url("/v1/chat/completions").toString(),
+            timeoutSeconds = 5,
+        )
+        val models = client.fetchModels(compatConfig, apiKey)
+        assertEquals(listOf("deepseek-chat", "qwen2.5:14b"), models)
+        val req = server.takeRequest()
+        assertEquals("/v1/models", req.path)
+        assertEquals("Bearer $apiKey", req.getHeader("Authorization"))
+        assertTrue("日志不得包含密钥", logs.none { it.contains(apiKey) })
+
+        // 3. 兼容 models[].name / models[].id 格式，以及 checkAvailability 顺带返回模型列表
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"models":[{"name":"llama3.2"},{"id":"mistral"}]}""",
+            ),
+        )
+        val lanConfig = AssistantConfig(
+            providerKind = AssistantProviderKind.LAN,
+            endpoint = server.url("/v1").toString(),
+            timeoutSeconds = 5,
+        )
+        val avail = client.checkAvailability(lanConfig, null) as AssistantAvailability.Available
+        assertEquals(listOf("llama3.2", "mistral"), avail.models)
+
+        // 4. 局域网模式拒绝公网、公网模式拒绝明文 HTTP
+        try {
+            client.fetchModels(lanConfig.copy(endpoint = "https://api.openai.com/v1"), null)
+            fail("Expected INVALID_CONFIG for public URL in LAN mode")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.INVALID_CONFIG, e.kind)
+        }
+        try {
+            client.fetchModels(compatConfig.copy(endpoint = "http://api.openai.com/v1"), apiKey)
+            fail("Expected INVALID_CONFIG for cleartext public http")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.INVALID_CONFIG, e.kind)
+        }
+    }
+
+    @Test
+    fun fetchModelsHandlesErrorsEmptyListAndOversizedBody() = runTest {
+        val config = AssistantConfig(
+            providerKind = AssistantProviderKind.LAN,
+            endpoint = server.url("/v1").toString(),
+            timeoutSeconds = 5,
+        )
+
+        // 401 鉴权失败
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
+        try {
+            client.fetchModels(config, "sk-bad")
+            fail("Expected AUTH")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.AUTH, e.kind)
+        }
+
+        // 404 未提供模型列表接口
+        server.enqueue(MockResponse().setResponseCode(404).setBody("Not Found"))
+        try {
+            client.fetchModels(config, null)
+            fail("Expected SERVER for 404")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.SERVER, e.kind)
+            assertTrue(e.message.orEmpty().contains("404"))
+        }
+
+        // 空列表
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[]}"""))
+        assertEquals(emptyList<String>(), client.fetchModels(config, null))
+
+        // 超大响应体（> 2MB）
+        val huge = "{\"data\":[{\"id\":\"" + "a".repeat(2 * 1024 * 1024 + 128) + "\"}]}"
+        server.enqueue(MockResponse().setResponseCode(200).setBody(huge))
+        try {
+            client.fetchModels(config, null)
+            fail("Expected SERVER for oversized response")
+        } catch (e: AssistantException) {
+            assertEquals(AssistantException.Kind.SERVER, e.kind)
+        }
+    }
+
     private fun sampleEvidence() = listOf(
         EvidenceChunk(
             id = "E1",

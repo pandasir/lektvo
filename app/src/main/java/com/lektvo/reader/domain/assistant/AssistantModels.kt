@@ -60,9 +60,83 @@ data class AssistantConfig(
 }
 
 sealed interface AssistantAvailability {
-    data class Available(val detail: String) : AssistantAvailability
+    data class Available(
+        val detail: String,
+        val models: List<String> = emptyList(),
+    ) : AssistantAvailability
     data class Unsupported(val reason: String) : AssistantAvailability
     data class Unavailable(val reason: String) : AssistantAvailability
+}
+
+data class PartitionedAssistantModels(
+    val chatModels: List<String>,
+    val otherModels: List<String>,
+) {
+    val allModels: List<String> get() = chatModels + otherModels
+    val totalCount: Int get() = chatModels.size + otherModels.size
+}
+
+private val NON_CHAT_SUBSTRINGS = listOf(
+    "embedding",
+    "text-similarity",
+    "text-search",
+    "dall-e",
+    "dalle",
+    "stable-diffusion",
+    "midjourney",
+    "whisper",
+    "transcribe",
+    "rerank",
+    "moderation",
+    "paraformer",
+    "sensevoice",
+    "cosyvoice",
+    "cogview",
+    "seedream",
+    "kolors",
+    "imagen",
+)
+
+private val NON_CHAT_TOKENS = setOf(
+    "embed",
+    "tts",
+    "asr",
+    "sdxl",
+    "flux",
+    "sora",
+    "wanx",
+    "bge",
+)
+
+private val MODEL_TOKEN_REGEX = Regex("[^a-z0-9]+")
+
+fun isLikelyNonChatModel(modelId: String): Boolean {
+    val lower = modelId.trim().lowercase()
+    if (lower.isEmpty()) return false
+    if (NON_CHAT_SUBSTRINGS.any { lower.contains(it) }) return true
+    val tokens = lower.split(MODEL_TOKEN_REGEX).filter { it.isNotEmpty() }
+    return tokens.any { it in NON_CHAT_TOKENS }
+}
+
+/**
+ * 规范化并分组远端模型列表：去空、去重、忽略大小写字典序排序，
+ * 并将明显的非对话模型归入 [PartitionedAssistantModels.otherModels]。
+ */
+fun partitionAssistantModels(models: List<String>): PartitionedAssistantModels {
+    val seen = LinkedHashSet<String>()
+    val normalized = mutableListOf<String>()
+    for (raw in models) {
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty() && seen.add(trimmed)) {
+            normalized += trimmed
+        }
+    }
+    normalized.sortWith(compareBy<String>({ it.lowercase() }, { it }))
+    val (other, chat) = normalized.partition { isLikelyNonChatModel(it) }
+    return PartitionedAssistantModels(
+        chatModels = chat,
+        otherModels = other,
+    )
 }
 
 class AssistantException(

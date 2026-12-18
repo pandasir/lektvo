@@ -4,9 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lektvo.reader.AppContainer
 import com.lektvo.reader.data.AppearanceMode
+import com.lektvo.reader.domain.assistant.AssistantAvailability
 import com.lektvo.reader.domain.assistant.AssistantConfig
+import com.lektvo.reader.domain.assistant.AssistantException
 import com.lektvo.reader.domain.assistant.AssistantProviderKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,12 +28,16 @@ data class SettingsUiState(
     val assistantHasApiKey: Boolean = false,
     val assistantStatusMessage: String? = null,
     val assistantTesting: Boolean = false,
+    val assistantFetchingModels: Boolean = false,
+    val assistantModels: List<String> = emptyList(),
+    val assistantModelsCacheKey: String? = null,
 )
 
 class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+    private var fetchModelsJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -67,6 +75,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setAssistantProvider(kind: AssistantProviderKind) {
         if (_state.value.assistantConfig.providerKind == kind) return
+        fetchModelsJob?.cancel()
+        fetchModelsJob = null
         viewModelScope.launch {
             container.settings.updateAssistantConfig { it.copy(providerKind = kind, enabled = false) }
             val hint = if (kind == AssistantProviderKind.ON_DEVICE) {
@@ -74,7 +84,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 "已切换为${kind.label}，填写地址后请开启「启用书童」确认披露"
             }
-            _state.update { it.copy(assistantStatusMessage = hint) }
+            _state.update {
+                it.copy(
+                    assistantStatusMessage = hint,
+                    assistantFetchingModels = false,
+                    assistantModels = emptyList(),
+                    assistantModelsCacheKey = null,
+                )
+            }
         }
     }
 
@@ -155,14 +172,87 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun disableAndClearAssistantRecords() {
+        fetchModelsJob?.cancel()
+        fetchModelsJob = null
         viewModelScope.launch {
             container.settings.disableAssistant()
             container.readingAssistant.clearAll()
-            _state.update { it.copy(assistantStatusMessage = "已停用书童并清理全部生成记录") }
+            _state.update {
+                it.copy(
+                    assistantStatusMessage = "已停用书童并清理全部生成记录",
+                    assistantFetchingModels = false,
+                    assistantModels = emptyList(),
+                    assistantModelsCacheKey = null,
+                )
+            }
         }
     }
 
-    fun testAssistantConnection(endpointOverride: String? = null, modelOverride: String? = null) {
+    fun modelsCacheKey(kind: AssistantProviderKind, endpoint: String): String =
+        "${kind.name}|${endpoint.trim().trimEnd('/')}"
+
+    fun fetchAssistantModels(
+        endpointOverride: String? = null,
+        apiKeyOverride: String? = null,
+        onLoaded: () -> Unit = {},
+    ) {
+        fetchModelsJob?.cancel()
+        fetchModelsJob = viewModelScope.launch {
+            _state.update { it.copy(assistantFetchingModels = true, assistantStatusMessage = "正在获取模型列表…") }
+            val baseConfig = _state.value.assistantConfig
+            val config = baseConfig.copy(
+                endpoint = endpointOverride?.trim() ?: baseConfig.endpoint,
+            )
+            val apiKey = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: withContext(Dispatchers.IO) { container.assistantSecrets.readApiKey() }
+            try {
+                val models = container.assistantClient.fetchModels(config, apiKey)
+                val cacheKey = modelsCacheKey(config.providerKind, config.endpoint)
+                if (models.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            assistantFetchingModels = false,
+                            assistantModels = emptyList(),
+                            assistantModelsCacheKey = null,
+                            assistantStatusMessage = "服务未返回可用模型，请手动输入模型名称",
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            assistantFetchingModels = false,
+                            assistantModels = models,
+                            assistantModelsCacheKey = cacheKey,
+                            assistantStatusMessage = "已获取 ${models.size} 个模型",
+                        )
+                    }
+                    onLoaded()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AssistantException) {
+                _state.update {
+                    it.copy(
+                        assistantFetchingModels = false,
+                        assistantStatusMessage = e.message ?: "获取模型列表失败，请手动输入模型名称",
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(
+                        assistantFetchingModels = false,
+                        assistantStatusMessage = "获取模型列表失败，请手动输入模型名称",
+                    )
+                }
+            }
+        }
+    }
+
+    fun testAssistantConnection(
+        endpointOverride: String? = null,
+        modelOverride: String? = null,
+        apiKeyOverride: String? = null,
+    ) {
         viewModelScope.launch {
             _state.update { it.copy(assistantTesting = true, assistantStatusMessage = "正在检测服务…") }
             val baseConfig = _state.value.assistantConfig
@@ -170,14 +260,27 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 endpoint = endpointOverride?.trim() ?: baseConfig.endpoint,
                 modelName = modelOverride?.trim() ?: baseConfig.modelName,
             )
-            val apiKey = withContext(Dispatchers.IO) { container.assistantSecrets.readApiKey() }
+            val apiKey = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: withContext(Dispatchers.IO) { container.assistantSecrets.readApiKey() }
             val result = container.assistantClient.checkAvailability(config, apiKey)
             val message = when (result) {
-                is com.lektvo.reader.domain.assistant.AssistantAvailability.Available -> result.detail
-                is com.lektvo.reader.domain.assistant.AssistantAvailability.Unsupported -> result.reason
-                is com.lektvo.reader.domain.assistant.AssistantAvailability.Unavailable -> result.reason
+                is AssistantAvailability.Available -> result.detail
+                is AssistantAvailability.Unsupported -> result.reason
+                is AssistantAvailability.Unavailable -> result.reason
             }
-            _state.update { it.copy(assistantTesting = false, assistantStatusMessage = message) }
+            val cachedModels = (result as? AssistantAvailability.Available)?.models.orEmpty()
+            _state.update {
+                it.copy(
+                    assistantTesting = false,
+                    assistantStatusMessage = message,
+                    assistantModels = if (cachedModels.isNotEmpty()) cachedModels else it.assistantModels,
+                    assistantModelsCacheKey = if (cachedModels.isNotEmpty()) {
+                        modelsCacheKey(config.providerKind, config.endpoint)
+                    } else {
+                        it.assistantModelsCacheKey
+                    },
+                )
+            }
         }
     }
 

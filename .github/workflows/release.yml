@@ -1,0 +1,146 @@
+# Triggered automatically when pushing a version tag matching `v*` (e.g. `v0.1.0`, `v0.2.0-beta.1`).
+#
+# Required GitHub Repository Secrets (Settings -> Secrets and variables -> Actions):
+#   - ANDROID_KEYSTORE_BASE64   : Base64-encoded release keystore (.jks / .keystore)
+#   - ANDROID_KEYSTORE_PASSWORD : Keystore password
+#   - ANDROID_KEY_ALIAS         : Signing key alias
+#   - ANDROID_KEY_PASSWORD      : Signing key password
+#
+# Release notes priority:
+#   1. Matching version section in CHANGELOG.md (e.g. `## [0.1.0]` or `## v0.1.0`)
+#   2. Auto-generated categorized changelog from git commits since the previous tag
+
+name: Android Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-android:
+    name: Build & Release Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate Android signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -n "$ANDROID_KEY_ALIAS" ] || missing+=("ANDROID_KEY_ALIAS")
+          [ -n "$ANDROID_KEY_PASSWORD" ] || missing+=("ANDROID_KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required signing secrets: ${missing[*]}"
+            echo "Please configure them in GitHub Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Derive version info from tag
+        id: version
+        run: |
+          python3 .github/scripts/release_utils.py version-info \
+            --tag "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/release.keystore"
+
+      - name: Build signed Release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease \
+            --no-daemon \
+            -Dorg.gradle.java.home="$JAVA_HOME" \
+            -PappVersionName="$APP_VERSION_NAME" \
+            -PappVersionCode="$APP_VERSION_CODE"
+
+      - name: Verify APK signature and package artifacts
+        id: package
+        run: |
+          APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Expected signed APK not found at $APK_SOURCE"
+            exit 1
+          fi
+
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs "$APK_SOURCE"
+
+          mkdir -p dist
+          APK_NAME="lektvo-${GITHUB_REF_NAME}.apk"
+          cp "$APK_SOURCE" "dist/${APK_NAME}"
+          (
+            cd dist
+            sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+          )
+          APK_SHA256="$(awk '{print $1}' "dist/${APK_NAME}.sha256")"
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
+        env:
+          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+        run: |
+          python3 .github/scripts/release_utils.py release-notes \
+            --tag "$GITHUB_REF_NAME" \
+            --apk-name "$APK_NAME" \
+            --apk-sha256 "$APK_SHA256" \
+            --output release-notes.md
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Lektvo ${{ github.ref_name }}
+          body_path: release-notes.md
+          prerelease: ${{ steps.version.outputs.is_prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/lektvo-${{ github.ref_name }}.apk
+            dist/lektvo-${{ github.ref_name }}.apk.sha256
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

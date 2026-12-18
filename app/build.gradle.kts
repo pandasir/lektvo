@@ -8,6 +8,41 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val releaseVersionName = providers.gradleProperty("appVersionName")
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: "0.1.0"
+val releaseVersionCode = providers.gradleProperty("appVersionCode")
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { raw ->
+        raw.toIntOrNull() ?: error("Invalid appVersionCode: '$raw'")
+    }
+    ?: 1
+
+val releaseStoreFile = providers.gradleProperty("releaseStoreFile")
+    .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PATH"))
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+val releaseStorePassword = providers.gradleProperty("releaseStorePassword")
+    .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD"))
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = providers.gradleProperty("releaseKeyAlias")
+    .orElse(providers.environmentVariable("ANDROID_KEY_ALIAS"))
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = providers.gradleProperty("releaseKeyPassword")
+    .orElse(providers.environmentVariable("ANDROID_KEY_PASSWORD"))
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { it != null }
+
 android {
     namespace = "com.lektvo.reader"
     compileSdk = 35
@@ -16,9 +51,20 @@ android {
         applicationId = "com.lektvo.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = releaseVersionCode
+        versionName = releaseVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -31,6 +77,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
 
         /**

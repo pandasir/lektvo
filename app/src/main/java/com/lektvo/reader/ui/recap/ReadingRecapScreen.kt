@@ -483,18 +483,93 @@ private fun cleanRecapExcerpt(raw: String, maxChars: Int = 160): String {
     }
 }
 
+private const val MAX_VISIBLE_CITATIONS_WITHOUT_COLLAPSE = 3
+private const val COLLAPSED_VISIBLE_CITATIONS = 2
+
+internal fun dedupeCitationsForDisplay(citations: List<AssistantCitation>): List<AssistantCitation> {
+    if (citations.size <= 1) return citations
+    val seenSpan = HashSet<String>(citations.size)
+    val seenQuote = HashSet<String>(citations.size)
+    val result = ArrayList<AssistantCitation>(citations.size)
+    for (citation in citations) {
+        val spanKey = "${citation.chapterKey}:${citation.start}:${citation.endExclusive}"
+        if (!seenSpan.add(spanKey)) continue
+        val normalizedQuote = normalizeCitationQuote(citation.quote)
+        if (normalizedQuote.isNotEmpty()) {
+            val quoteKey = "${citation.chapterKey}:$normalizedQuote"
+            if (!seenQuote.add(quoteKey)) continue
+        }
+        result += citation
+    }
+    return result
+}
+
+internal fun formatCitationChipLabel(
+    citation: AssistantCitation,
+    maxQuoteChars: Int = 10,
+    maxTitleChars: Int = 10,
+): String {
+    val title = citation.chapterTitle.trim().ifEmpty { "原文" }
+    val normalizedQuote = normalizeCitationQuote(citation.quote)
+    if (normalizedQuote.isEmpty()) {
+        return "出处 · $title"
+    }
+    val shortTitle = if (title.length > maxTitleChars) {
+        title.take(maxTitleChars).trimEnd() + "…"
+    } else {
+        title
+    }
+    val snippet = if (normalizedQuote.length > maxQuoteChars) {
+        val cut = normalizedQuote.take(maxQuoteChars)
+            .trimEnd(' ', '，', '。', '！', '？', '、', '：', '；', ',', '.', '!', '?', ':', ';', '”', '’', '」')
+        (cut.ifEmpty { normalizedQuote.take(maxQuoteChars).trimEnd() }) + "…"
+    } else {
+        normalizedQuote
+    }
+    return "$shortTitle · 「$snippet」"
+}
+
+private fun normalizeCitationQuote(raw: String): String =
+    raw.replace(Regex("\\s+"), " ")
+        .trim()
+        .trim('「', '」', '“', '”', '"', '‘', '’', '《', '》')
+        .trim()
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CitationChips(
     citations: List<AssistantCitation>,
     onOpen: (AssistantCitation) -> Unit,
 ) {
-    if (citations.isEmpty()) return
+    val deduped = remember(citations) { dedupeCitationsForDisplay(citations) }
+    if (deduped.isEmpty()) return
+    var expanded by remember(deduped) { mutableStateOf(false) }
+    val shouldCollapse = deduped.size > MAX_VISIBLE_CITATIONS_WITHOUT_COLLAPSE && !expanded
+    val visible = if (shouldCollapse) deduped.take(COLLAPSED_VISIBLE_CITATIONS) else deduped
+    val hiddenCount = deduped.size - visible.size
+
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        citations.forEach { citation ->
+        visible.forEach { citation ->
             AssistChip(
                 onClick = { onOpen(citation) },
-                label = { Text("出处 · ${citation.chapterTitle}") },
+                label = {
+                    Text(
+                        text = formatCitationChipLabel(citation),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
+        }
+        if (hiddenCount > 0) {
+            AssistChip(
+                onClick = { expanded = true },
+                label = { Text("其余 $hiddenCount 处出处") },
+            )
+        } else if (expanded && deduped.size > MAX_VISIBLE_CITATIONS_WITHOUT_COLLAPSE) {
+            AssistChip(
+                onClick = { expanded = false },
+                label = { Text("收起出处") },
             )
         }
     }

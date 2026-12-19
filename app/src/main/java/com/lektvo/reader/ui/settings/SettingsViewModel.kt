@@ -27,6 +27,8 @@ data class SettingsUiState(
     val assistantConfig: AssistantConfig = AssistantConfig(),
     val assistantHasApiKey: Boolean = false,
     val assistantStatusMessage: String? = null,
+    val assistantStatusSeq: Long = 0L,
+    val assistantStatusTransient: Boolean = false,
     val assistantTesting: Boolean = false,
     val assistantFetchingModels: Boolean = false,
     val assistantModels: List<String> = emptyList(),
@@ -73,6 +75,15 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settings.setAppearanceMode(mode) }
     }
 
+    private fun SettingsUiState.withStatus(
+        message: String,
+        transient: Boolean = false,
+    ): SettingsUiState = copy(
+        assistantStatusMessage = message,
+        assistantStatusSeq = assistantStatusSeq + 1L,
+        assistantStatusTransient = transient,
+    )
+
     fun setAssistantProvider(kind: AssistantProviderKind) {
         if (_state.value.assistantConfig.providerKind == kind) return
         fetchModelsJob?.cancel()
@@ -85,8 +96,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 "已切换为${kind.label}，填写地址后请开启「启用书童」确认披露"
             }
             _state.update {
-                it.copy(
-                    assistantStatusMessage = hint,
+                it.withStatus(hint).copy(
                     assistantFetchingModels = false,
                     assistantModels = emptyList(),
                     assistantModelsCacheKey = null,
@@ -112,7 +122,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 "已保存服务配置"
             }
-            _state.update { it.copy(assistantStatusMessage = msg) }
+            _state.update { it.withStatus(msg) }
         }
     }
 
@@ -124,16 +134,15 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 "请先输入 API 密钥"
             }
-            _state.update { it.copy(assistantStatusMessage = msg) }
+            _state.update { it.withStatus(msg) }
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             container.assistantSecrets.saveApiKey(trimmed)
             val hasKey = container.assistantSecrets.hasApiKey()
             _state.update {
-                it.copy(
+                it.withStatus(if (hasKey) "已安全保存密钥" else "保存密钥失败").copy(
                     assistantHasApiKey = hasKey,
-                    assistantStatusMessage = if (hasKey) "已安全保存密钥" else "保存密钥失败",
                 )
             }
         }
@@ -144,22 +153,21 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             container.assistantSecrets.clearApiKey()
             val hasKey = container.assistantSecrets.hasApiKey()
             _state.update {
-                it.copy(
+                it.withStatus("已清除密钥").copy(
                     assistantHasApiKey = hasKey,
-                    assistantStatusMessage = "已清除密钥",
                 )
             }
         }
     }
 
     fun reportAssistantNotice(message: String) {
-        _state.update { it.copy(assistantStatusMessage = message) }
+        _state.update { it.withStatus(message) }
     }
 
     fun confirmAndEnableAssistant() {
         viewModelScope.launch {
             container.settings.confirmAndEnableAssistant()
-            _state.update { it.copy(assistantStatusMessage = "书童已启用") }
+            _state.update { it.withStatus("书童已启用") }
         }
     }
 
@@ -167,7 +175,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.readingAssistant.cancelAllActive()
             container.settings.disableAssistant()
-            _state.update { it.copy(assistantStatusMessage = "书童已停用，离线回顾仍可正常使用") }
+            _state.update { it.withStatus("书童已停用，离线回顾仍可正常使用") }
         }
     }
 
@@ -178,8 +186,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             container.settings.disableAssistant()
             container.readingAssistant.clearAll()
             _state.update {
-                it.copy(
-                    assistantStatusMessage = "已停用书童并清理全部生成记录",
+                it.withStatus("已停用书童并清理全部生成记录").copy(
                     assistantFetchingModels = false,
                     assistantModels = emptyList(),
                     assistantModelsCacheKey = null,
@@ -198,7 +205,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     ) {
         fetchModelsJob?.cancel()
         fetchModelsJob = viewModelScope.launch {
-            _state.update { it.copy(assistantFetchingModels = true, assistantStatusMessage = "正在获取模型列表…") }
+            _state.update { it.withStatus("正在获取模型列表…", transient = true).copy(assistantFetchingModels = true) }
             val baseConfig = _state.value.assistantConfig
             val config = baseConfig.copy(
                 endpoint = endpointOverride?.trim() ?: baseConfig.endpoint,
@@ -210,20 +217,18 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 val cacheKey = modelsCacheKey(config.providerKind, config.endpoint)
                 if (models.isEmpty()) {
                     _state.update {
-                        it.copy(
+                        it.withStatus("服务未返回可用模型，请手动输入模型名称").copy(
                             assistantFetchingModels = false,
                             assistantModels = emptyList(),
                             assistantModelsCacheKey = null,
-                            assistantStatusMessage = "服务未返回可用模型，请手动输入模型名称",
                         )
                     }
                 } else {
                     _state.update {
-                        it.copy(
+                        it.withStatus("已获取 ${models.size} 个模型").copy(
                             assistantFetchingModels = false,
                             assistantModels = models,
                             assistantModelsCacheKey = cacheKey,
-                            assistantStatusMessage = "已获取 ${models.size} 个模型",
                         )
                     }
                     onLoaded()
@@ -232,16 +237,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 throw e
             } catch (e: AssistantException) {
                 _state.update {
-                    it.copy(
+                    it.withStatus(e.message ?: "获取模型列表失败，请手动输入模型名称").copy(
                         assistantFetchingModels = false,
-                        assistantStatusMessage = e.message ?: "获取模型列表失败，请手动输入模型名称",
                     )
                 }
             } catch (_: Exception) {
                 _state.update {
-                    it.copy(
+                    it.withStatus("获取模型列表失败，请手动输入模型名称").copy(
                         assistantFetchingModels = false,
-                        assistantStatusMessage = "获取模型列表失败，请手动输入模型名称",
                     )
                 }
             }
@@ -254,7 +257,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         apiKeyOverride: String? = null,
     ) {
         viewModelScope.launch {
-            _state.update { it.copy(assistantTesting = true, assistantStatusMessage = "正在检测服务…") }
+            _state.update { it.withStatus("正在检测服务…", transient = true).copy(assistantTesting = true) }
             val baseConfig = _state.value.assistantConfig
             val config = baseConfig.copy(
                 endpoint = endpointOverride?.trim() ?: baseConfig.endpoint,
@@ -270,9 +273,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             }
             val cachedModels = (result as? AssistantAvailability.Available)?.models.orEmpty()
             _state.update {
-                it.copy(
+                it.withStatus(message).copy(
                     assistantTesting = false,
-                    assistantStatusMessage = message,
                     assistantModels = if (cachedModels.isNotEmpty()) cachedModels else it.assistantModels,
                     assistantModelsCacheKey = if (cachedModels.isNotEmpty()) {
                         modelsCacheKey(config.providerKind, config.endpoint)

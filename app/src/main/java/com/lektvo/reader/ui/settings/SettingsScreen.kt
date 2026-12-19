@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,6 +31,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -66,6 +70,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = containerViewModel { SettingsViewModel(it) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var licenseOpen by remember { mutableStateOf(false) }
     var confirmAssistantOpen by remember { mutableStateOf(false) }
@@ -87,6 +92,14 @@ fun SettingsScreen(
     LaunchedEffect(state.assistantConfig.endpoint, state.assistantConfig.modelName) {
         endpointDraft = state.assistantConfig.endpoint
         modelDraft = state.assistantConfig.modelName
+    }
+
+    LaunchedEffect(state.assistantStatusSeq) {
+        val msg = state.assistantStatusMessage
+        if (state.assistantStatusSeq > 0L && !msg.isNullOrBlank() && !state.assistantStatusTransient) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
     }
 
     if (licenseOpen) {
@@ -149,6 +162,12 @@ fun SettingsScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.navigationBarsPadding(),
+            )
+        },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -231,6 +250,21 @@ fun SettingsScreen(
                             }
                         },
                     )
+                }
+                state.assistantStatusMessage?.let { msg ->
+                    Spacer(Modifier.height(Spacing.sm))
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                        )
+                    }
                 }
                 if (!showAssistantConfig) {
                     TextButton(
@@ -357,10 +391,6 @@ fun SettingsScreen(
                     ) {
                         Text("停用并清理全部书童记录")
                     }
-                }
-                state.assistantStatusMessage?.let { msg ->
-                    Spacer(Modifier.height(Spacing.sm))
-                    Text(msg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
 

@@ -17,10 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Warning
+import com.lektvo.reader.ui.common.icons.CloudDownload
+import com.lektvo.reader.ui.common.icons.Description
+import com.lektvo.reader.ui.common.icons.Link
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon

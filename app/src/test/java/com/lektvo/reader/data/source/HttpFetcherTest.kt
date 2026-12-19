@@ -226,4 +226,81 @@ class HttpFetcherTest {
             postReq.getHeader("Content-Type")?.startsWith("application/x-www-form-urlencoded") == true,
         )
     }
+
+    @Test
+    fun oversizedResponseIsRejectedWithoutRetrying() = runTest {
+        val bigPayload = "x".repeat(4096)
+        server.enqueue(MockResponse().setBody(bigPayload))
+        server.enqueue(MockResponse().setBody("should-not-retry"))
+
+        val cappedFetcher = HttpFetcher(
+            client = HttpFetcher.defaultClient(),
+            limiter = RequestLimiter(globalConcurrency = 6, defaultIntervalMs = 0),
+            timeoutMs = 2_000,
+            retries = 1,
+            maxBodyBytes = 1024,
+        )
+
+        try {
+            cappedFetcher.fetch(FetchRequest(server.url("/huge").toString()))
+            fail("超过体积上限的响应必须抛错")
+        } catch (failure: FetchFailure.Network) {
+            assertEquals(false, failure.retryable)
+        }
+        assertEquals("体积超限不应重试第二次下载", 1, server.requestCount)
+    }
+
+    @Test
+    fun cookieJarHonorsPathSecureDomainAndExpiry() {
+        val jar = HttpFetcher.cookieJar()
+        val loginUrl = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("www.example.com")
+            .addPathSegment("login")
+            .build()
+        val cookies = listOf(
+            okhttp3.Cookie.parse(loginUrl, "shared=1; Domain=example.com; Path=/")!!,
+            okhttp3.Cookie.parse(loginUrl, "sec=top; Domain=example.com; Path=/; Secure")!!,
+            okhttp3.Cookie.parse(loginUrl, "scoped=adm; Path=/admin")!!,
+        )
+        jar.saveFromResponse(loginUrl, cookies)
+
+        val httpsSub = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("api.example.com")
+            .addPathSegment("books")
+            .build()
+        assertEquals(
+            setOf("shared", "sec"),
+            jar.loadForRequest(httpsSub).map { it.name }.toSet(),
+        )
+
+        val httpSub = okhttp3.HttpUrl.Builder()
+            .scheme("http")
+            .host("api.example.com")
+            .addPathSegment("books")
+            .build()
+        assertEquals(
+            setOf("shared"),
+            jar.loadForRequest(httpSub).map { it.name }.toSet(),
+        )
+
+        val adminUrl = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("www.example.com")
+            .addPathSegments("admin/panel")
+            .build()
+        assertEquals(
+            setOf("shared", "sec", "scoped"),
+            jar.loadForRequest(adminUrl).map { it.name }.toSet(),
+        )
+
+        // Max-Age=0 应立即清理对应 Cookie
+        val deleteShared = okhttp3.Cookie.parse(loginUrl, "shared=; Domain=example.com; Path=/; Max-Age=0")!!
+        jar.saveFromResponse(loginUrl, listOf(deleteShared))
+        assertEquals(
+            emptySet<String>(),
+            jar.loadForRequest(httpSub).map { it.name }.toSet(),
+        )
+    }
 }

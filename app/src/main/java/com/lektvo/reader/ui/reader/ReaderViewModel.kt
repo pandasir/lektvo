@@ -24,6 +24,7 @@ import com.lektvo.reader.domain.keepsake.LastPageDisposition
 import com.lektvo.reader.domain.keepsake.ReadingKeepsake
 import com.lektvo.reader.domain.memory.ReadingCheckpoint
 import com.lektvo.reader.domain.memory.ReadingSessionTracker
+import com.lektvo.reader.domain.memory.chapterFingerprint
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -178,9 +179,12 @@ class ReaderViewModel private constructor(
 
     private var preview: BookPreview? = null
     private val engine = PaginationEngine()
-    private val layoutCache = LruCache<String, ChapterLayout>(5)
+    private val layoutCache = object : LruCache<String, ChapterLayout>(MAX_CACHED_LAYOUT_CHARS) {
+        override fun sizeOf(key: String, value: ChapterLayout): Int =
+            maxOf(value.sourceText.length, value.displayText.text.length).coerceAtLeast(1)
+    }
     private val trimListener: () -> Unit = { layoutCache.evictAll() }
-    private val song by lazy { container.appContext.resources.getFont(com.lektvo.reader.R.font.source_han_serif) }
+    private val song by lazy { com.lektvo.reader.ui.common.theme.AppFonts.serif(container.appContext) }
     private fun typeface(settings: ReaderSettings) = when (settings.font) {
         ReaderFont.SONG -> song
         ReaderFont.SANS -> Typeface.SANS_SERIF
@@ -419,6 +423,8 @@ class ReaderViewModel private constructor(
                 return@launch
             }
             if (token != loadToken) return@launch
+            val fp = withContext(Dispatchers.Default) { chapterFingerprint(text) }
+            if (token != loadToken) return@launch
 
             // 超长章节先排前缀，首屏立刻可见；整章排版在后台补全（见 design.md D5）
             var publishedPrefix = false
@@ -434,6 +440,7 @@ class ReaderViewModel private constructor(
                         typeface = typeface(settings),
                         maxChars = PREFIX_CHARS,
                         title = chapter.title,
+                        fingerprint = fp,
                     )
                 }
                 if (token != loadToken) return@launch
@@ -458,6 +465,7 @@ class ReaderViewModel private constructor(
                         scaledDensity = scaledDensity,
                         typeface = typeface(settings),
                         title = chapter.title,
+                        fingerprint = fp,
                     )
                 }
                 if (token != loadToken) return@launch
@@ -569,11 +577,11 @@ class ReaderViewModel private constructor(
         val settings = current.settings
         val key = cacheKey(chapter.ordinal, settings)
         layoutCache[key]?.let { cached ->
-            val packed = Paginated(cached, engine.pack(cached), complete = true)
+            val scrollOnly = Paginated(cached, emptyList(), complete = true)
             _state.update {
                 if (it.settings.flipMode != FlipMode.SCROLL) it
                 else it.copy(
-                    scrollChapters = it.scrollChapters + (targetIndex to packed),
+                    scrollChapters = it.scrollChapters + (targetIndex to scrollOnly),
                     scrollLoadingChapters = it.scrollLoadingChapters - targetIndex,
                     scrollChapterErrors = it.scrollChapterErrors - targetIndex,
                 )
@@ -610,14 +618,14 @@ class ReaderViewModel private constructor(
                 if (key == cacheKey(chapter.ordinal, _state.value.settings)) {
                     layoutCache.put(key, layout)
                 }
-                val packed = Paginated(layout, engine.pack(layout), complete = true)
+                val scrollOnly = Paginated(layout, emptyList(), complete = true)
                 _state.update {
                     val center = it.chapterIndex
                     if (it.settings.flipMode != FlipMode.SCROLL || targetIndex !in (center - 1)..(center + 1)) {
                         it.copy(scrollLoadingChapters = it.scrollLoadingChapters - targetIndex)
                     } else {
                         it.copy(
-                            scrollChapters = it.scrollChapters + (targetIndex to packed),
+                            scrollChapters = it.scrollChapters + (targetIndex to scrollOnly),
                             scrollLoadingChapters = it.scrollLoadingChapters - targetIndex,
                             scrollChapterErrors = it.scrollChapterErrors - targetIndex,
                         )
@@ -997,3 +1005,4 @@ private fun ReaderUiState.currentSourceOffset(): Int =
 private const val LARGE_CHAPTER_CHARS = 20_000
 private const val PREFIX_CHARS = 8_000
 private const val LAST_PAGE_OFFSET = Int.MAX_VALUE
+private const val MAX_CACHED_LAYOUT_CHARS = 120_000

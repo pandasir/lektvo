@@ -9,13 +9,13 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Verified
-import androidx.compose.material.icons.outlined.WorkspacePremium
+import com.lektvo.reader.ui.common.icons.AutoStories
+import com.lektvo.reader.ui.common.icons.BookmarkBorder
+import com.lektvo.reader.ui.common.icons.History
+import com.lektvo.reader.ui.common.icons.MoreHoriz
+import com.lektvo.reader.ui.common.icons.Schedule
+import com.lektvo.reader.ui.common.icons.Verified
+import com.lektvo.reader.ui.common.icons.WorkspacePremium
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,7 +35,11 @@ import com.lektvo.reader.ui.common.theme.Sage40
 import com.lektvo.reader.data.ReadingMemoryRepository
 import com.lektvo.reader.ui.reader.MemoryBook
 import com.lektvo.reader.ui.reader.MemoryPassage
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 fun formatCharCount(chars: Int): String = when {
@@ -48,24 +52,33 @@ private enum class Action(val label: String) {
     TOC("目录"), MEMORY("拾遗册"), SEAL("藏书印"), EDIT("编辑信息"), COVER("更换封面"), RESTART("从头阅读"), REREAD("开始重读"), DELETE("删除书籍")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
 @Composable
 fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache: () -> Unit, onDelete: () -> Unit,
                 onResumeMemory: () -> Unit, onRelinkMemory: (String) -> Unit, onRecap: () -> Unit = {},
                 onOpenKeepsake: (Int) -> Unit = {}, openMemory: Boolean = false, onMemoryOpened: () -> Unit = {}) {
     val app = LocalAppContainer.current
     val details by remember(id) {
+        val itemAndSources = app.books.observeShelfItem(id).flatMapLatest { item ->
+            if (item == null || !item.book.isRemote) {
+                flowOf(item to emptySet<String>())
+            } else {
+                app.sources.observeEnabledUrls(SourceKind.BOOK).map { urls -> item to urls }
+            }
+        }
         combine(
-            app.books.observeShelf(),
-            app.sources.observeEnabled(SourceKind.BOOK),
+            itemAndSources,
             app.readingKeepsake.observeCompletedRoundCounts(),
-        ) { items, sources, rounds ->
-            items.find { it.book.id == id }?.toCard(sources.map { it.url }.toSet(), rounds[id] ?: 0)
+        ) { (item, sources), rounds ->
+            item?.toCard(sources, rounds[id] ?: 0)
         }
     }.collectAsStateWithLifecycle(initialValue = null)
     val keepsakes by remember(id) { app.readingKeepsake.observeKeepsakes(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val chapters by remember(id) { app.books.observeChapters(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val card = details ?: return
+    var currentChapterTitle by remember(id, card.ordinal, card.chapterCount) { mutableStateOf<String?>(null) }
+    LaunchedEffect(id, card.ordinal, card.chapterCount, card.started) {
+        currentChapterTitle = if (card.started) app.books.chapter(id, card.ordinal)?.title else null
+    }
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var action by rememberSaveable { mutableStateOf<Action?>(null) }
@@ -137,7 +150,7 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
                             )
                             if (card.started) {
                                 Text(
-                                    "读至  ${chapters.getOrNull(card.ordinal)?.title ?: card.chapterLabel}",
+                                    "读至  ${currentChapterTitle ?: card.chapterLabel}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.primary,
                                     modifier = Modifier.fillMaxWidth().padding(start = 48.dp, end = 16.dp, bottom = 12.dp),
@@ -278,11 +291,15 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     }
     val dismiss = { action = null }
     when (action) {
-        Action.MEMORY -> MemoryBook(app.readingMemory, id, chapters.size, dismiss,
+        Action.MEMORY -> MemoryBook(app.readingMemory, id, card.chapterCount, dismiss,
             open = { anchor -> app.readingMemory.passage(id, anchor)?.let { passage = it; true } ?: false },
             relink = { onRelinkMemory(it.id) })
-        Action.TOC -> ModalBottomSheet(onDismissRequest = dismiss) {
-            DetailContents(card, chapters) { dismiss(); onRead(it) }
+        Action.TOC -> {
+            val chapters by remember(id) { app.books.observeChapters(id) }
+                .collectAsStateWithLifecycle(initialValue = emptyList())
+            ModalBottomSheet(onDismissRequest = dismiss) {
+                DetailContents(card, chapters) { dismiss(); onRead(it) }
+            }
         }
         Action.EDIT -> EditDetails(card, dismiss) { title, author, intro ->
             scope.launch { app.books.editDetails(id, title, author, intro); dismiss() }

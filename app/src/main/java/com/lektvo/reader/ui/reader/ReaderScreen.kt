@@ -15,6 +15,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.outlined.*
+import com.lektvo.reader.ui.common.icons.*
 import androidx.compose.material3.TextButton
 import com.lektvo.reader.domain.reader.LayoutPreset
 import com.lektvo.reader.domain.reader.ReaderFont
@@ -63,9 +64,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -931,6 +930,7 @@ private fun HintPill(text: String, palette: ReaderPalette) {
 // ---------------------------------------------------------------- 翻页
 
 private data class OutgoingPage(val paginated: Paginated, val pageIndex: Int)
+private data class ScrollSample(val chapterIndex: Int, val sourceOffset: Int, val matchesRestored: Boolean)
 
 /** 翻页动画状态：让「点两侧」与「拖拽」共用同一套动画。 */
 @Stable
@@ -1241,38 +1241,53 @@ private fun ScrollReader(
             prevWasLoaded = nowLoaded
         }
 
-        // 监听连续滚动：实时更新当前章与章内字符偏移，跨章静默切换并预加载相邻章。
+        // 监听连续滚动：直接在 snapshotFlow 内按行聚合并判重，不在逐像素滚动帧中分配 List<Triple>，
+        // 同行滚动期间 snapshotFlow 自动抑制重复发射。
         LaunchedEffect(listState, selection == null) {
             if (selection != null) return@LaunchedEffect
             snapshotFlow {
-                val layoutInfo = listState.layoutInfo
-                val firstOff = listState.firstVisibleItemScrollOffset
-                val visible = layoutInfo.visibleItemsInfo.map { Triple(it.key as? Int ?: -1, it.offset, it.size) }
-                val firstChapterKey = visible.firstOrNull()?.first ?: -1
-                Triple(firstChapterKey, firstOff, visible)
-            }.collect { (firstChapterKey, firstOff, visible) ->
                 val latest = currentState
-                if (restoredVersion != latest.scrollJumpVersion) return@collect
-                if (restoredPosition == (firstChapterKey to firstOff)) return@collect
-                restoredPosition = null
+                if (restoredVersion != latest.scrollJumpVersion) return@snapshotFlow null
+                val visibleItems = listState.layoutInfo.visibleItemsInfo
+                if (visibleItems.isEmpty()) return@snapshotFlow null
+                val firstOff = listState.firstVisibleItemScrollOffset
+                val firstChapterKey = visibleItems[0].key as? Int ?: -1
+                val matchesRestored = restoredPosition != null && restoredPosition == (firstChapterKey to firstOff)
+
                 // 视口上 35% 作为主阅读参考线：下一章占据超过 65% 视口时立即切换页脚章号，消除滞后感
                 val switchThreshold = (currentViewportPx * 0.35f).toInt().coerceAtLeast((chapterGapPx / 2f).toInt())
-                var topItem = visible.firstOrNull { (chIdx, off, sz) ->
-                    chIdx in latest.scrollChapters && off + sz > switchThreshold
-                } ?: visible.firstOrNull { (chIdx, _, _) -> chIdx in latest.scrollChapters } ?: return@collect
+                var topItem = visibleItems.firstOrNull { info ->
+                    val chIdx = info.key as? Int ?: -1
+                    chIdx in latest.scrollChapters && info.offset + info.size > switchThreshold
+                } ?: visibleItems.firstOrNull { info ->
+                    val chIdx = info.key as? Int ?: -1
+                    chIdx in latest.scrollChapters
+                } ?: return@snapshotFlow null
+
+                var topChapter = topItem.key as? Int ?: return@snapshotFlow null
                 // 保证切换后的窗口 [chapterIndex-1..chapterIndex+1] 仍包含当前首可见章，防止首项被移除引起跳动
-                if (firstChapterKey >= 0 && topItem.first > firstChapterKey + 1) {
-                    topItem = visible.firstOrNull { (chIdx, _, _) ->
+                if (firstChapterKey >= 0 && topChapter > firstChapterKey + 1) {
+                    val safeItem = visibleItems.firstOrNull { info ->
+                        val chIdx = info.key as? Int ?: -1
                         chIdx == firstChapterKey + 1 && chIdx in latest.scrollChapters
-                    } ?: visible.firstOrNull { (chIdx, _, _) ->
+                    } ?: visibleItems.firstOrNull { info ->
+                        val chIdx = info.key as? Int ?: -1
                         chIdx == firstChapterKey && chIdx in latest.scrollChapters
-                    } ?: topItem
+                    }
+                    if (safeItem != null) {
+                        topItem = safeItem
+                        topChapter = safeItem.key as? Int ?: topChapter
+                    }
                 }
-                val itemPaginated = latest.scrollChapters[topItem.first] ?: return@collect
-                val offsetPx = (-topItem.second - topPaddingPx).coerceAtLeast(0f)
+                val itemPaginated = latest.scrollChapters[topChapter] ?: return@snapshotFlow null
+                val offsetPx = (-topItem.offset - topPaddingPx).coerceAtLeast(0f)
                 val line = itemPaginated.layout.getLineForVertical(offsetPx.toInt())
                 val charIndex = itemPaginated.layout.getLineStart(line)
-                currentOnScrollPosition(topItem.first, itemPaginated.displayText.sourceOf(charIndex))
+                ScrollSample(topChapter, itemPaginated.displayText.sourceOf(charIndex), matchesRestored)
+            }.collect { sample ->
+                if (sample == null || sample.matchesRestored) return@collect
+                restoredPosition = null
+                currentOnScrollPosition(sample.chapterIndex, sample.sourceOffset)
             }
         }
 
@@ -1757,9 +1772,10 @@ private fun TocOverlay(
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val entries: List<Pair<Int, Chapter>> = remember(state.chapters, debouncedQuery) {
-        if (debouncedQuery.isBlank()) {
-            state.chapters.mapIndexed { index, chapter -> index to chapter }
+    val filtering = debouncedQuery.isNotBlank()
+    val filteredEntries: List<Pair<Int, Chapter>> = remember(state.chapters, debouncedQuery) {
+        if (!filtering) {
+            emptyList()
         } else {
             state.chapters.mapIndexedNotNull { index, chapter ->
                 if (chapter.title.contains(debouncedQuery, ignoreCase = true)) index to chapter else null
@@ -1768,7 +1784,11 @@ private fun TocOverlay(
     }
 
     LaunchedEffect(Unit) {
-        val target = entries.indexOfFirst { it.first == state.chapterIndex }
+        val target = if (!filtering) {
+            state.chapterIndex.takeIf { it in state.chapters.indices } ?: -1
+        } else {
+            filteredEntries.indexOfFirst { it.first == state.chapterIndex }
+        }
         if (target >= 0) listState.scrollToItem(target)
     }
 
@@ -1854,54 +1874,33 @@ private fun TocOverlay(
                 )
                 Spacer(Modifier.height(Spacing.sm))
 
-                if (entries.isEmpty()) {
+                val totalItems = if (!filtering) state.chapters.size else filteredEntries.size
+                if (totalItems == 0) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Text("没有匹配的章节", color = palette.secondary)
                     }
                 } else {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(entries, key = { _, (index, _) -> index }) { _, (index, chapter) ->
-                                val current = index == state.chapterIndex
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        // 行高加大到 48dp 以上，减少误触相邻章节
-                                        .clickable { onPick(index) }
-                                        .padding(horizontal = Spacing.xl, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "${index + 1}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (current) palette.accent else palette.secondary,
-                                        modifier = Modifier.width(36.dp),
+                            if (!filtering) {
+                                itemsIndexed(state.chapters, key = { index, _ -> index }) { index, chapter ->
+                                    TocChapterRow(
+                                        index = index,
+                                        chapter = chapter,
+                                        currentIndex = state.chapterIndex,
+                                        palette = palette,
+                                        onPick = onPick,
                                     )
-                                    Text(
-                                        text = chapter.title,
-                                        color = when {
-                                            current -> palette.accent
-                                            index < state.chapterIndex -> palette.text.copy(alpha = 0.45f)
-                                            else -> palette.text
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                }
+                            } else {
+                                itemsIndexed(filteredEntries, key = { _, (index, _) -> index }) { _, (index, chapter) ->
+                                    TocChapterRow(
+                                        index = index,
+                                        chapter = chapter,
+                                        currentIndex = state.chapterIndex,
+                                        palette = palette,
+                                        onPick = onPick,
                                     )
-                                    if (current) {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = palette.accent.copy(alpha = 0.16f),
-                                        ) {
-                                            Text(
-                                                "在读",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.accent,
-                                                modifier = Modifier.padding(horizontal = Spacing.md, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
                                 }
                             }
                             item { Spacer(Modifier.navigationBarsPadding().height(80.dp)) }
@@ -1910,7 +1909,11 @@ private fun TocOverlay(
                         // 长目录翻远了以后，一键回到正在读的位置
                         Surface(
                             onClick = {
-                                val target = entries.indexOfFirst { it.first == state.chapterIndex }
+                                val target = if (!filtering) {
+                                    state.chapterIndex.takeIf { it in state.chapters.indices } ?: -1
+                                } else {
+                                    filteredEntries.indexOfFirst { it.first == state.chapterIndex }
+                                }
                                 if (target >= 0) scope.launch { listState.animateScrollToItem(target) }
                             },
                             shape = RoundedCornerShape(50),
@@ -1929,6 +1932,57 @@ private fun TocOverlay(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TocChapterRow(
+    index: Int,
+    chapter: Chapter,
+    currentIndex: Int,
+    palette: ReaderPalette,
+    onPick: (Int) -> Unit,
+) {
+    val current = index == currentIndex
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            // 行高加大到 48dp 以上，减少误触相邻章节
+            .clickable { onPick(index) }
+            .padding(horizontal = Spacing.xl, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${index + 1}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (current) palette.accent else palette.secondary,
+            modifier = Modifier.width(36.dp),
+        )
+        Text(
+            text = chapter.title,
+            color = when {
+                current -> palette.accent
+                index < currentIndex -> palette.text.copy(alpha = 0.45f)
+                else -> palette.text
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (current) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = palette.accent.copy(alpha = 0.16f),
+            ) {
+                Text(
+                    "在读",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = 2.dp),
+                )
             }
         }
     }

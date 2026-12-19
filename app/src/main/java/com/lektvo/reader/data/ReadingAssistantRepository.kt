@@ -14,11 +14,11 @@ import com.lektvo.reader.domain.assistant.ChapterSummaryResult
 import com.lektvo.reader.domain.assistant.CharacterEntry
 import com.lektvo.reader.domain.assistant.EvidenceChunk
 import com.lektvo.reader.domain.assistant.NO_EVIDENCE_MESSAGE
+import com.lektvo.reader.domain.assistant.StreamingEvidenceSelector
 import com.lektvo.reader.domain.assistant.VerifiedStatement
 import com.lektvo.reader.domain.assistant.buildChapterEvidenceChunks
 import com.lektvo.reader.domain.assistant.extractConfirmedCharacterAliases
 import com.lektvo.reader.domain.assistant.rangeSignature
-import com.lektvo.reader.domain.assistant.selectEvidenceForQuestion
 import com.lektvo.reader.domain.assistant.verifyQaAnswer
 import com.lektvo.reader.domain.assistant.verifySummaryResponse
 import com.lektvo.reader.domain.memory.FIRST_READING_ROUND
@@ -126,13 +126,13 @@ class ReadingAssistantRepository(
         if (targets.isEmpty()) return@withContext
         if (chapterKey != null) cancelBook(bookId)
         val targetKeys = targets.map { it.chapterKey }.toSet()
-        val validStates = memory.validReadStates(bookId, round, chapterKeys = targetKeys)
+        val validMetas = memory.validReadMetas(bookId, round, chapterKeys = targetKeys)
             .associateBy { it.chapter.memoryKey() }
         for (row in targets) {
-            val state = validStates[row.chapterKey]
-            val stillValid = state != null &&
-                state.fingerprint == row.fingerprint &&
-                rangeSignature(state.ranges) == row.rangeSignature
+            val meta = validMetas[row.chapterKey]
+            val stillValid = meta != null &&
+                meta.fingerprint == row.fingerprint &&
+                rangeSignature(meta.ranges) == row.rangeSignature
             if (!stillValid) {
                 dao.deleteChapter(bookId, round, row.chapterKey)
             }
@@ -144,10 +144,9 @@ class ReadingAssistantRepository(
      */
     suspend fun collectBookEvidence(bookId: String, round: Int? = null): List<EvidenceChunk> = withContext(Dispatchers.IO) {
         val readingRound = round ?: activeRound(bookId)
-        val states = memory.validReadStates(bookId, readingRound)
         val chunks = mutableListOf<EvidenceChunk>()
         var nextIndex = 1
-        for (state in states) {
+        memory.forEachValidReadState(bookId, readingRound) { state ->
             val built = buildChapterEvidenceChunks(
                 chapterKey = state.chapter.memoryKey(),
                 chapterTitle = state.chapter.title,
@@ -163,20 +162,50 @@ class ReadingAssistantRepository(
         chunks
     }
 
+    /** 流式筛选问答证据块：逐章切块即打分淘汰，不在内存中同时保留全书正文与全量块。 */
+    private suspend fun selectBookEvidenceForQuestion(
+        bookId: String,
+        round: Int,
+        question: String,
+    ): List<EvidenceChunk> = withContext(Dispatchers.IO) {
+        val selector = StreamingEvidenceSelector(question)
+        var nextIndex = 1
+        memory.forEachValidReadState(bookId, round) { state ->
+            val built = buildChapterEvidenceChunks(
+                chapterKey = state.chapter.memoryKey(),
+                chapterTitle = state.chapter.title,
+                chapterOrdinal = state.chapter.ordinal,
+                fingerprint = state.fingerprint,
+                fullText = state.text,
+                allowedRanges = state.ranges,
+                startIndex = nextIndex,
+            )
+            selector.offerAll(built)
+            nextIndex += built.size
+        }
+        selector.build()
+    }
+
     /**
      * 读取当前轮次仍然有效的已缓存书童总览（不发起模型请求）。
+     * 先查已缓存摘要，若为空直接返回；非空时仅核验对应章节的指纹与已读区间，不把全书正文装入内存。
      */
     suspend fun loadValidOverview(bookId: String, config: AssistantConfig? = null): BookAssistantOverview =
         withContext(Dispatchers.IO) {
             val resolvedConfig = config ?: settings.assistantConfig.first()
             val round = activeRound(bookId)
-            val statesByKey = memory.validReadStates(bookId, round).associateBy { it.chapter.memoryKey() }
             val sig = resolvedConfig.configSignature()
-            val validResults = dao.listByBook(bookId, round).mapNotNull { row ->
-                val state = statesByKey[row.chapterKey] ?: return@mapNotNull null
-                if (state.fingerprint != row.fingerprint) return@mapNotNull null
-                if (rangeSignature(state.ranges) != row.rangeSignature) return@mapNotNull null
-                if (row.configSignature != sig) return@mapNotNull null
+            val matchingRows = dao.listByBook(bookId, round).filter { it.configSignature == sig }
+            if (matchingRows.isEmpty()) {
+                return@withContext aggregateOverview(bookId, round, emptyList())
+            }
+            val targetKeys = matchingRows.mapTo(hashSetOf()) { it.chapterKey }
+            val metasByKey = memory.validReadMetas(bookId, round, chapterKeys = targetKeys)
+                .associateBy { it.chapter.memoryKey() }
+            val validResults = matchingRows.mapNotNull { row ->
+                val meta = metasByKey[row.chapterKey] ?: return@mapNotNull null
+                if (meta.fingerprint != row.fingerprint) return@mapNotNull null
+                if (rangeSignature(meta.ranges) != row.rangeSignature) return@mapNotNull null
                 decodeEntity(row)
             }
             aggregateOverview(bookId, round, validResults)
@@ -205,17 +234,17 @@ class ReadingAssistantRepository(
         val aliases = extractConfirmedCharacterAliases(memory.confirmedCharacterAliasGroups(bookId, round))
 
         trackJob(bookId) {
-            val states = memory.validReadStates(bookId, round)
-            val statesByKey = states.associateBy { it.chapter.memoryKey() }
+            val metas = memory.validReadMetas(bookId, round)
+            val metasByKey = metas.associateBy { it.chapter.memoryKey() }
 
-            // 先清理本轮中已经失效的旧摘要（正文修订或边界缩小）
+            // 先清理本轮中已经失效的旧摘要（正文修订或边界缩小），全程不驻留各章正文
             val existingRows = dao.listByBook(bookId, round)
             val validExisting = linkedMapOf<String, ChapterSummaryResult>()
             for (row in existingRows) {
-                val state = statesByKey[row.chapterKey]
-                val matches = state != null &&
-                    state.fingerprint == row.fingerprint &&
-                    rangeSignature(state.ranges) == row.rangeSignature &&
+                val meta = metasByKey[row.chapterKey]
+                val matches = meta != null &&
+                    meta.fingerprint == row.fingerprint &&
+                    rangeSignature(meta.ranges) == row.rangeSignature &&
                     row.configSignature == configSig
                 if (matches) {
                     decodeEntity(row)?.let { validExisting[row.chapterKey] = it }
@@ -225,15 +254,17 @@ class ReadingAssistantRepository(
             }
 
             val candidates = if (targetChapterKey != null) {
-                states.filter { it.chapter.memoryKey() == targetChapterKey }
+                metas.filter { it.chapter.memoryKey() == targetChapterKey }
             } else {
-                states.filter { it.chapter.memoryKey() !in validExisting }.takeLast(maxNewChapters)
+                metas.filter { it.chapter.memoryKey() !in validExisting }.takeLast(maxNewChapters)
             }
 
-            for (state in candidates) {
+            for (candidateMeta in candidates) {
                 currentCoroutineContext().ensureActive()
                 ensureNotStale(bookId, gEpoch, bEpoch)
-                val chapterKey = state.chapter.memoryKey()
+                val chapterKey = candidateMeta.chapter.memoryKey()
+                val state = memory.validReadStates(bookId, round, chapterKeys = setOf(chapterKey))
+                    .firstOrNull() ?: continue
                 val evidence = buildChapterEvidenceChunks(
                     chapterKey = chapterKey,
                     chapterTitle = state.chapter.title,
@@ -287,7 +318,7 @@ class ReadingAssistantRepository(
             }
 
             ensureNotStale(bookId, gEpoch, bEpoch)
-            val ordered = states.mapNotNull { validExisting[it.chapter.memoryKey()] }
+            val ordered = metas.mapNotNull { validExisting[it.chapter.memoryKey()] }
             aggregateOverview(bookId, round, ordered)
         }
     }
@@ -310,11 +341,10 @@ class ReadingAssistantRepository(
         val apiKey = secrets.readApiKey()
 
         trackJob(bookId) {
-            val allEvidence = collectBookEvidence(bookId, round)
-            if (allEvidence.isEmpty()) {
+            val selected = selectBookEvidenceForQuestion(bookId, round, trimmed)
+            if (selected.isEmpty()) {
                 return@trackJob AssistantQaAnswer(trimmed, NO_EVIDENCE_MESSAGE, emptyList(), grounded = false)
             }
-            val selected = selectEvidenceForQuestion(trimmed, allEvidence)
             val aliases = extractConfirmedCharacterAliases(memory.confirmedCharacterAliasGroups(bookId, round))
             currentCoroutineContext().ensureActive()
             ensureNotStale(bookId, gEpoch, bEpoch)
@@ -341,14 +371,14 @@ class ReadingAssistantRepository(
     suspend fun resolveCitationForLookback(bookId: String, citation: AssistantCitation): Pair<Int, Int>? =
         withContext(Dispatchers.IO) {
             val round = activeRound(bookId)
-            val state = memory.validReadStates(bookId, round)
-                .firstOrNull { it.chapter.memoryKey() == citation.chapterKey }
+            val meta = memory.validReadMetas(bookId, round, chapterKeys = setOf(citation.chapterKey))
+                .firstOrNull()
                 ?: return@withContext null
-            if (state.fingerprint != citation.fingerprint) return@withContext null
+            if (meta.fingerprint != citation.fingerprint) return@withContext null
             val target = TextRange(citation.start, citation.endExclusive)
-            val insideReadRange = state.ranges.any { it.contains(target) }
+            val insideReadRange = meta.ranges.any { it.contains(target) }
             if (!insideReadRange) return@withContext null
-            state.chapter.ordinal to citation.start
+            meta.chapter.ordinal to citation.start
         }
 
     private suspend fun persistSummaryIfValid(
@@ -364,12 +394,12 @@ class ReadingAssistantRepository(
         if (globalEpoch.get() != gEpoch || epochFor(bookId).get() != bEpoch) return false
         if (!settings.assistantConfig.first().isReadyForRequests()) return false
 
-        // 校验本地当前有效范围仍未缩小或修订
-        val currentState = memory.validReadStates(bookId, round)
-            .firstOrNull { it.chapter.memoryKey() == chapterKey }
+        // 仅校验目标单章当前有效范围仍未缩小或修订，不扫描全书其它章节
+        val currentMeta = memory.validReadMetas(bookId, round, chapterKeys = setOf(chapterKey))
+            .firstOrNull()
             ?: return false
-        if (currentState.fingerprint != expectedFingerprint) return false
-        if (rangeSignature(currentState.ranges) != expectedRangeSig) return false
+        if (currentMeta.fingerprint != expectedFingerprint) return false
+        if (rangeSignature(currentMeta.ranges) != expectedRangeSig) return false
 
         return db.withTransaction {
             if (globalEpoch.get() != gEpoch || epochFor(bookId).get() != bEpoch) return@withTransaction false

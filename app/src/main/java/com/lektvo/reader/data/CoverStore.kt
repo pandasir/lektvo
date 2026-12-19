@@ -70,6 +70,9 @@ class CoverStore(
     private fun templateBucket(targetWidthPx: Int): Int =
         (((targetWidthPx.coerceIn(144, 576) + 63) / 64) * 64).coerceAtMost(576)
 
+    private fun sceneBucket(px: Int): Int =
+        (((px + 63) / 64) * 64).coerceAtLeast(64)
+
     /** 同步探测模板底图缓存：命中时免闪烁渲染，未命中时由调用方切到后台线程解码。 */
     internal fun peekArtwork(image: Int, targetWidthPx: Int): Bitmap? =
         bitmaps.get(TemplateKey(image, templateBucket(targetWidthPx)))
@@ -84,14 +87,40 @@ class CoverStore(
         return bitmap
     }
 
-    // 纸纹背景也是全屏大图（1488×696 / 1648×1408），按显示尺寸解码并共享缓存。
+    // 纸纹背景也是全屏大图（1488×696 / 1648×1408），按 64px 分桶解码并共享缓存，避免微小高度差重复驻留多张大图。
     internal fun paperScene(resources: Resources, image: Int, boxWidth: Int, boxHeight: Int): Bitmap? {
         if (boxWidth <= 0 || boxHeight <= 0) return null
-        val key = SceneKey(image, boxWidth, boxHeight)
+        val wBucket = sceneBucket(boxWidth)
+        val hBucket = sceneBucket(boxHeight)
+        val key = SceneKey(image, wBucket, hBucket)
         bitmaps.get(key)?.let { return it }
-        val bitmap = decodePaperScene(resources, image, boxWidth, boxHeight) ?: return null
+        val bitmap = decodePaperScene(resources, image, wBucket, hBucket) ?: return null
         bitmaps.put(key, bitmap)
         return bitmap
+    }
+
+    /**
+     * 获取封面或装帧模板的主色（带内存缓存，避免 HorizontalPager 翻页时反复对 HARDWARE 位图做 GPU 读回拷贝）。
+     */
+    internal fun coverColor(
+        resources: Resources,
+        bookId: String?,
+        bitmap: Bitmap?,
+        templateImage: Int,
+        targetWidthPx: Int,
+    ): Int {
+        if (bitmap != null && bookId != null) {
+            val key = CoverKey(bookId)
+            sampledColors[key]?.let { return it }
+            return sampleColor(bitmap).also { cacheColor(key, it) }
+        }
+        if (bitmap != null) {
+            return sampleColor(bitmap)
+        }
+        val key = TemplateKey(templateImage, templateBucket(targetWidthPx))
+        sampledColors[key]?.let { return it }
+        val tpl = artwork(resources, templateImage, targetWidthPx)
+        return sampledColors[key] ?: sampleColor(tpl).also { cacheColor(key, it) }
     }
 
     /**
@@ -118,9 +147,19 @@ class CoverStore(
     }
 
     private val bookLocks = ConcurrentHashMap<String, Mutex>()
+    private val sampledColors = ConcurrentHashMap<BitmapKey, Int>()
+    /** 记录已确认磁盘无封面且无远端来源的书籍 ID，避免本地 TXT 书架滚动时反复抢锁与 IO stat。 */
+    private val noCoverIds = ConcurrentHashMap.newKeySet<String>()
     /** 记录失败 URL 的时间戳：带 TTL 避免网络抖动后永久黑名单，同时限制上限防止内存无限增长。 */
     private val failedUrls = ConcurrentHashMap<String, Long>()
     private val backfilledIds = ConcurrentHashMap.newKeySet<String>()
+
+    private fun cacheColor(key: BitmapKey, color: Int) {
+        if (sampledColors.size >= MAX_CACHED_COLORS) {
+            sampledColors.clear()
+        }
+        sampledColors[key] = color
+    }
 
     private val _revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     val revisions: StateFlow<Map<String, Long>> = _revisions.asStateFlow()
@@ -149,6 +188,11 @@ class CoverStore(
         sourceBookUrl: String? = null,
     ): Bitmap? {
         bitmaps.get(CoverKey(bookId))?.let { return it }
+        val normalizedCoverUrl = coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val canBackfill = normalizedCoverUrl == null && sourceId != null && sourceBookUrl != null && bookId !in backfilledIds
+        if (normalizedCoverUrl == null && !canBackfill && bookId in noCoverIds) {
+            return null
+        }
 
         val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
         return mutex.withLock {
@@ -159,6 +203,7 @@ class CoverStore(
                 val diskFile = files.coverFile(bookId)
                 if (diskFile.isFile && diskFile.length() > 0L) {
                     decodeSampledFile(diskFile, MAX_COVER_PX)?.let { bmp ->
+                        noCoverIds.remove(bookId)
                         bitmaps.put(CoverKey(bookId), bmp)
                         return@withContext bmp
                     }
@@ -167,12 +212,17 @@ class CoverStore(
                 }
 
                 // 2. 确定封面 URL（老网络书未存 coverUrl 时回源补抓一次）
-                var resolvedUrl = coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                var resolvedUrl = normalizedCoverUrl
                 if (resolvedUrl == null && sourceId != null && sourceBookUrl != null && backfilledIds.add(bookId)) {
                     resolvedUrl = backfillRemoteCoverUrl(bookId, sourceId, sourceBookUrl)
                 }
 
-                if (resolvedUrl == null || isRecentlyFailed(resolvedUrl)) return@withContext null
+                if (resolvedUrl == null) {
+                    if (noCoverIds.size >= MAX_NO_COVER_IDS) noCoverIds.clear()
+                    noCoverIds.add(bookId)
+                    return@withContext null
+                }
+                if (isRecentlyFailed(resolvedUrl)) return@withContext null
 
                 // 3. 下载并原子落盘
                 val bytes = downloadBytes(resolvedUrl, referer = sourceId)
@@ -188,6 +238,8 @@ class CoverStore(
                 }
 
                 writeAtomically(diskFile, bytes)
+                noCoverIds.remove(bookId)
+                sampledColors.remove(CoverKey(bookId))
                 bitmaps.put(CoverKey(bookId), bitmap)
                 bumpRevision(bookId)
                 bitmap
@@ -195,27 +247,43 @@ class CoverStore(
         }
     }
 
-    /** 保存用户从相册挑选的自定义封面（缩放并压缩为 JPEG 存入书籍私有目录）。 */
+    /** 保存用户从相册挑选的自定义封面（两遍流式采样解码，避免原图 readBytes 大数组峰值）。 */
     suspend fun saveCustomCover(bookId: String, uri: Uri, contentResolver: ContentResolver): Boolean {
         val mutex = bookLocks.computeIfAbsent(bookId) { Mutex() }
         return mutex.withLock {
             withContext(Dispatchers.IO) {
-                val rawBytes = runCatching {
-                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                val boundsRead = runCatching {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                        true
+                    }
+                }.getOrNull() ?: return@withContext false
+                if (!boundsRead || bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext false
+
+                val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, MAX_CUSTOM_PX)
+                // 要 JPEG 压缩，这里必须是软件位图；顺手提取主色后再转 HARDWARE 放进缓存
+                val bitmap = runCatching {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, sampledOptions(sample, hardware = false))
+                    }
                 }.getOrNull() ?: return@withContext false
 
-                // 要 JPEG 压缩，这里必须是软件位图；压完再转成 HARDWARE 放进缓存
-                val bitmap = decodeSampledBytes(rawBytes, MAX_CUSTOM_PX, hardware = false)
-                    ?: return@withContext false
                 val encoded = ByteArrayOutputStream().use { out ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
                     out.toByteArray()
                 }
                 val target = files.coverFile(bookId)
-                if (!writeAtomically(target, encoded)) return@withContext false
+                if (!writeAtomically(target, encoded)) {
+                    bitmap.recycle()
+                    return@withContext false
+                }
 
+                val key = CoverKey(bookId)
+                noCoverIds.remove(bookId)
+                cacheColor(key, sampleColor(bitmap))
                 books.setCoverMode(bookId, "custom")
-                bitmaps.put(CoverKey(bookId), bitmap.toHardware())
+                bitmaps.put(key, bitmap.toHardware())
                 bumpRevision(bookId)
                 true
             }
@@ -226,6 +294,8 @@ class CoverStore(
         bookLocks.computeIfAbsent(bookId) { Mutex() }.withLock {
             withContext(Dispatchers.IO) {
                 books.setCoverMode(bookId, if (automatic) null else "generated", template)
+                noCoverIds.remove(bookId)
+                sampledColors.remove(CoverKey(bookId))
                 if (automatic) {
                     files.coverFile(bookId).delete()
                     bitmaps.remove(CoverKey(bookId))
@@ -242,10 +312,14 @@ class CoverStore(
     fun trimMemory() {
         bitmaps.evictAll()
         lettering.evictAll()
+        sampledColors.clear()
     }
 
     fun evict(bookId: String) {
-        bitmaps.remove(CoverKey(bookId))
+        val key = CoverKey(bookId)
+        bitmaps.remove(key)
+        sampledColors.remove(key)
+        noCoverIds.remove(bookId)
         backfilledIds.remove(bookId)
         bookLocks.remove(bookId)
         _revisions.update { it - bookId }
@@ -470,6 +544,8 @@ class CoverStore(
         private const val DEFAULT_BITMAP_BUDGET_KB = 12 * 1024
         private const val FAILED_URL_TTL_MS = 5 * 60 * 1000L
         private const val MAX_FAILED_URLS = 256
+        private const val MAX_CACHED_COLORS = 512
+        private const val MAX_NO_COVER_IDS = 2048
 
         /**
          * 位图缓存总预算：取应用内存等级的 1/12，限制在 8–16MB（低内存设备最多 8MB）。

@@ -1,13 +1,14 @@
 package com.lektvo.reader.data.source
 
 import com.lektvo.reader.data.db.LektvoDatabase
-import com.lektvo.reader.data.db.SourceEntity
+import com.lektvo.reader.data.db.SourceSummaryRow
 import com.lektvo.reader.data.db.toDomain
 import com.lektvo.reader.domain.source.BookSource
 import com.lektvo.reader.domain.source.Source
 import com.lektvo.reader.domain.source.SourceKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -23,14 +24,18 @@ class SourceRepository(
 ) {
     private val dao get() = database.sourceDao()
 
+    /** 列表展示走不含 `ruleJson` 的轻量投影，避免 3900 条源把 ~20MB JSON 常驻堆内存。 */
     fun observeAll(): Flow<List<Source>> =
-        dao.observeAll().map { list -> list.map(SourceEntity::toDomain) }
+        dao.observeAllSummaries().map { list -> list.map(SourceSummaryRow::toDomain) }
 
     fun observeByKind(kind: SourceKind): Flow<List<Source>> =
-        dao.observeByKind(kind.name).map { list -> list.map(SourceEntity::toDomain) }
+        dao.observeSummariesByKind(kind.name).map { list -> list.map(SourceSummaryRow::toDomain) }
 
     fun observeEnabled(kind: SourceKind): Flow<List<Source>> =
-        dao.observeEnabled(kind.name).map { list -> list.map(SourceEntity::toDomain) }
+        dao.observeEnabledSummaries(kind.name).map { list -> list.map(SourceSummaryRow::toDomain) }
+
+    fun observeEnabledUrls(kind: SourceKind): Flow<Set<String>> =
+        dao.observeEnabledUrls(kind.name).map { it.toHashSet() }.distinctUntilChanged()
 
     suspend fun find(url: String): Source? = dao.find(url)?.toDomain()
 

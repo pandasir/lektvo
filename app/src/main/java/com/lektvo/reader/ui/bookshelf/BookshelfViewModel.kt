@@ -265,8 +265,8 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         if (items.none { it.book.isRemote }) {
             flowOf(items to emptySet<String>())
         } else {
-            container.sources.observeEnabled(SourceKind.BOOK).map { list ->
-                items to list.map { it.url }.toSet()
+            container.sources.observeEnabledUrls(SourceKind.BOOK).map { urls ->
+                items to urls
             }
         }
     }

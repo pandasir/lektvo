@@ -27,13 +27,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Warning
+import com.lektvo.reader.ui.common.icons.ChevronRight
+import com.lektvo.reader.ui.common.icons.MenuBook
+import com.lektvo.reader.ui.common.icons.Storage
+import com.lektvo.reader.ui.common.icons.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu

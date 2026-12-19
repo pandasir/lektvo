@@ -55,13 +55,16 @@ data class RegexPipe(
     val replacement: String,
     val firstOnly: Boolean,
 ) {
+    private val compiledRegex: Regex? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (pattern.isEmpty()) null else runCatching { Regex(pattern) }.getOrNull()
+    }
+
     /**
      * 应用替换。规则来自第三方，正则本身可能是坏的——
      * 坏正则**保留原值**而不是抛异常丢内容（任务 2.3）。
      */
     fun applyTo(value: String): String {
-        if (pattern.isEmpty()) return value
-        val regex = runCatching { Regex(pattern) }.getOrNull() ?: return value
+        val regex = compiledRegex ?: return value
         return runCatching {
             if (firstOnly) regex.replaceFirst(value, replacement) else regex.replace(value, replacement)
         }.getOrDefault(value)

@@ -78,8 +78,7 @@ class BookSourceEngine(
         )
 
         return withContext(Dispatchers.Default) {
-            val document = Jsoup.parse(response.body, response.url)
-            val evaluator = HtmlEvaluator(document, vars, response.body)
+            val evaluator = HtmlEvaluator.fromRaw(response.body, response.url, vars)
             val listRule = RuleParser.parseList(source.search.bookList)
             val items = evaluator.evaluateList(listRule)
             if (items.isEmpty()) return@withContext emptyList()
@@ -113,7 +112,7 @@ class BookSourceEngine(
     suspend fun bookInfo(source: BookSource, bookUrl: String): SourceBook {
         val response = fetcher.fetch(FetchRequest(bookUrl, headers = headers(source)))
         return withContext(Dispatchers.Default) {
-            val evaluator = HtmlEvaluator(Jsoup.parse(response.body, response.url), variables = emptyMap(), rawBody = response.body)
+            val evaluator = HtmlEvaluator.fromRaw(response.body, response.url)
 
             fun read(raw: String?, default: Action): String {
                 if (raw.isNullOrBlank()) return ""
@@ -139,8 +138,7 @@ class BookSourceEngine(
         val requestHeaders = headers(source)
         val infoResponse = fetcher.fetch(FetchRequest(bookUrl, headers = requestHeaders))
         val parsedInfo = withContext(Dispatchers.Default) {
-            val infoDoc = Jsoup.parse(infoResponse.body, infoResponse.url)
-            val infoEvaluator = HtmlEvaluator(infoDoc, rawBody = infoResponse.body)
+            val infoEvaluator = HtmlEvaluator.fromRaw(infoResponse.body, infoResponse.url)
 
             val tocUrl = parseOptionalValue(source.bookInfo.tocUrl, RuleDefaults.LINK)
                 ?.let { infoEvaluator.evaluateValue(it).trim() }
@@ -177,7 +175,7 @@ class BookSourceEngine(
             }
             visited.add(response.url)
             val (foundElements, resolvedNext) = withContext(Dispatchers.Default) {
-                val evaluator = existingEvaluator ?: HtmlEvaluator(Jsoup.parse(response.body, response.url), rawBody = response.body)
+                val evaluator = existingEvaluator ?: HtmlEvaluator.fromRaw(response.body, response.url)
                 val elements = evaluator.evaluateList(listRule)
                 if (elements.isEmpty()) {
                     false to null
@@ -230,9 +228,8 @@ class BookSourceEngine(
             val response = fetcher.fetch(FetchRequest(nextUrl, headers = requestHeaders))
             visited.add(response.url)
             val (raw, resolvedNext) = withContext(Dispatchers.Default) {
-                val document = Jsoup.parse(response.body, response.url)
-                val evaluator = HtmlEvaluator(document, rawBody = response.body)
-                evaluator.evaluateValue(contentRule) to continueUrl(source, document, evaluator, response.url)
+                val evaluator = HtmlEvaluator.fromRaw(response.body, response.url)
+                evaluator.evaluateValue(contentRule) to continueUrl(source, evaluator, response.url)
             }
             if (raw.isNotBlank()) {
                 if (builder.isNotEmpty()) builder.append('\n')
@@ -286,7 +283,7 @@ class BookSourceEngine(
         return absolute(value, baseUrl).ifEmpty { null }
     }
 
-    private fun continueUrl(source: BookSource, document: Document, evaluator: HtmlEvaluator, baseUrl: String): String? {
+    private fun continueUrl(source: BookSource, evaluator: HtmlEvaluator, baseUrl: String): String? {
         val rule = source.content.nextContentUrl ?: return null
         val value = evaluator.evaluateValue(RuleParser.parseValue(rule, RuleDefaults.LINK)).trim()
         if (value.isEmpty()) return null

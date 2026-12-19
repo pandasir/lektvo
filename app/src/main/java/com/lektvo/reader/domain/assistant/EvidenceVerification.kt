@@ -2,6 +2,7 @@ package com.lektvo.reader.domain.assistant
 
 import com.lektvo.reader.domain.memory.TextRange
 import com.lektvo.reader.domain.memory.coalesce
+import java.util.PriorityQueue
 
 /**
  * 仅依据当前轮次已核验的已读区间构造正文证据片段。
@@ -69,6 +70,63 @@ private fun findNaturalSplit(text: String, start: Int, hardEnd: Int): Int {
 }
 
 /**
+ * 流式证据筛选器：逐章喂入证据块时只保留「最近窗口 + Top-K 高分最小堆」，
+ * 峰值内存恒定为 O(maxChunks)，与全量 [selectEvidenceForQuestion] 输出严格一致。
+ */
+class StreamingEvidenceSelector(
+    question: String,
+    private val maxChunks: Int = MAX_EVIDENCE_CHUNKS,
+) {
+    private data class ScoredChunk(val chunk: EvidenceChunk, val score: Int, val index: Int)
+
+    private val terms = extractQueryTerms(question)
+    private val recentCount = if (maxChunks <= 0) 0 else minOf(3, maxChunks / 3).coerceAtLeast(1).coerceAtMost(maxChunks)
+    private val remainingBudget = (maxChunks - recentCount).coerceAtLeast(0)
+    private val recentWindow = ArrayDeque<Pair<EvidenceChunk, Int>>(recentCount + 1)
+    private val topNonRecent = if (remainingBudget > 0) {
+        PriorityQueue<ScoredChunk>(
+            remainingBudget + 1,
+            compareBy<ScoredChunk> { it.score }.thenBy { it.index },
+        )
+    } else {
+        null
+    }
+    private var nextIndex = 0
+
+    fun offer(chunk: EvidenceChunk) {
+        if (maxChunks <= 0) return
+        val idx = nextIndex++
+        recentWindow.addLast(chunk to idx)
+        if (recentWindow.size > recentCount) {
+            val (evicted, evictedIdx) = recentWindow.removeFirst()
+            val heap = topNonRecent ?: return
+            val hitScore = terms.sumOf { term ->
+                if (evicted.text.contains(term) || evicted.chapterTitle.contains(term)) term.length * 2 else 0
+            }
+            heap.offer(ScoredChunk(evicted, hitScore, evictedIdx))
+            if (heap.size > remainingBudget) {
+                heap.poll()
+            }
+        }
+    }
+
+    fun offerAll(chunks: Iterable<EvidenceChunk>) {
+        for (chunk in chunks) offer(chunk)
+    }
+
+    fun build(): List<EvidenceChunk> {
+        if (maxChunks <= 0 || (recentWindow.isEmpty() && (topNonRecent == null || topNonRecent.isEmpty()))) {
+            return emptyList()
+        }
+        val combined = ArrayList<Pair<EvidenceChunk, Int>>(recentWindow.size + (topNonRecent?.size ?: 0))
+        topNonRecent?.forEach { combined.add(it.chunk to it.index) }
+        combined.addAll(recentWindow)
+        combined.sortBy { it.second }
+        return combined.map { it.first }
+    }
+}
+
+/**
  * 为问答从全部已读证据片段中筛选最相关 + 最近的片段，保持原文顺序。
  */
 fun selectEvidenceForQuestion(
@@ -77,25 +135,9 @@ fun selectEvidenceForQuestion(
     maxChunks: Int = MAX_EVIDENCE_CHUNKS,
 ): List<EvidenceChunk> {
     if (allChunks.size <= maxChunks) return allChunks
-    val terms = extractQueryTerms(question)
-    val recentCount = minOf(3, maxChunks / 3).coerceAtLeast(1)
-    val recent = allChunks.takeLast(recentCount).mapTo(linkedSetOf()) { it.id }
-    val remainingBudget = (maxChunks - recent.size).coerceAtLeast(0)
-
-    val scoredNonRecent = allChunks.mapIndexedNotNull { idx, chunk ->
-        if (chunk.id in recent) return@mapIndexedNotNull null
-        val hitScore = terms.sumOf { term ->
-            if (chunk.text.contains(term) || chunk.chapterTitle.contains(term)) term.length * 2 else 0
-        }
-        Triple(chunk, hitScore, idx)
-    }
-    val chosenIds = scoredNonRecent
-        .sortedWith(compareByDescending<Triple<EvidenceChunk, Int, Int>> { it.second }.thenByDescending { it.third })
-        .take(remainingBudget)
-        .mapTo(hashSetOf()) { it.first.id }
-    chosenIds.addAll(recent)
-
-    return allChunks.filter { it.id in chosenIds }
+    val selector = StreamingEvidenceSelector(question, maxChunks)
+    selector.offerAll(allChunks)
+    return selector.build()
 }
 
 private fun extractQueryTerms(question: String): Set<String> {

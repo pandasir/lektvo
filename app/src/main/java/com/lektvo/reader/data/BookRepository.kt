@@ -41,6 +41,11 @@ class BookRepository(
 
     fun observeBook(id: String): Flow<Book?> = bookDao.observeBook(id).map { it?.toDomain() }
 
+    fun observeShelfItem(id: String): Flow<ShelfItem?> =
+        combine(bookDao.observeBook(id), progressDao.observe(id)) { book, progress ->
+            book?.let { ShelfItem(it.toDomain(), progress?.toDomain()) }
+        }
+
     suspend fun find(bookId: String): Book? = bookDao.findById(bookId)?.toDomain()
 
     suspend fun exists(bookId: String): Boolean = bookDao.findById(bookId) != null
@@ -236,6 +241,16 @@ class BookRepository(
 
     suspend fun chapter(bookId: String, ordinal: Int): Chapter? =
         chapterDao.find(bookId, ordinal)?.toDomain()
+
+    suspend fun chapterByMemoryKey(bookId: String, chapterKey: String): Chapter? = when {
+        chapterKey.startsWith("url:") ->
+            chapterDao.findByRemoteUrl(bookId, chapterKey.removePrefix("url:"))?.toDomain()
+        chapterKey.startsWith("txt:") ->
+            chapterKey.removePrefix("txt:").toLongOrNull()?.let { byteStart ->
+                chapterDao.findByByteStart(bookId, byteStart)?.toDomain()
+            }
+        else -> null
+    }
 
     suspend fun progress(bookId: String): ReadingProgress? = progressDao.find(bookId)?.toDomain()
 

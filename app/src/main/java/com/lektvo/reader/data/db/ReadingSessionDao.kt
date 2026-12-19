@@ -41,6 +41,11 @@ data class ReadingSessionChapterEntity(
 
 data class LastReading(val bookId: String, val endedAt: Long)
 
+data class SessionAggregateRow(
+    val totalDurationMs: Long,
+    val totalNewChars: Long,
+)
+
 @Dao
 interface ReadingSessionDao {
     @Query("SELECT * FROM reading_session WHERE id = :id")
@@ -68,6 +73,17 @@ interface ReadingSessionDao {
 
     @Query("SELECT * FROM reading_session ORDER BY endedAt DESC")
     fun observeAllSessions(): Flow<List<ReadingSessionEntity>>
+
+    @Query(
+        """SELECT
+            COALESCE(SUM(durationMs), 0) AS totalDurationMs,
+            COALESCE(SUM(newChars), 0) AS totalNewChars
+        FROM reading_session""",
+    )
+    fun observeSessionAggregate(): Flow<SessionAggregateRow>
+
+    @Query("SELECT endedAt FROM reading_session WHERE endedAt > 0")
+    fun observeActiveSessionTimestamps(): Flow<List<Long>>
 
     @Query("SELECT * FROM reading_session ORDER BY endedAt DESC")
     suspend fun listAllSessions(): List<ReadingSessionEntity>

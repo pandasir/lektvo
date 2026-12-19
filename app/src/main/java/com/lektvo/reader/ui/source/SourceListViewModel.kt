@@ -129,7 +129,17 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun openDetail(source: Source) { detail.value = source }
+    fun openDetail(source: Source) {
+        detail.value = source
+        if (source.ruleJson.isEmpty()) {
+            viewModelScope.launch {
+                val full = container.sources.find(source.url)
+                if (full != null && detail.value?.url == source.url) {
+                    detail.value = full
+                }
+            }
+        }
+    }
     fun closeDetail() { detail.value = null }
 
     fun requestDelete(source: Source) { confirmDelete.value = source }

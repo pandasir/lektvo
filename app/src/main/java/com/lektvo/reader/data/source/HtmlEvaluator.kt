@@ -18,12 +18,37 @@ import org.jsoup.nodes.Element
  * 规则解析在 domain，求值在 data：这里只做「把 AST 落到 Jsoup 上」，
  * 不在这一层做任何语法判断，否则同一套边界逻辑会分裂成两份。
  */
-class HtmlEvaluator(
-    private val document: Document,
-    private val variables: Map<String, String> = emptyMap(),
+class HtmlEvaluator private constructor(
+    documentProvider: () -> Document,
+    private val variables: Map<String, String>,
     /** 原始响应体：JSON 接口返回的不是 HTML，Jsoup 会把裸 JSON 包成 <html><body>，必须用原文解析。 */
-    private val rawBody: String? = null,
+    private val rawBody: String?,
 ) {
+    constructor(
+        document: Document,
+        variables: Map<String, String> = emptyMap(),
+        rawBody: String? = null,
+    ) : this({ document }, variables, rawBody)
+
+    private val document: Document by lazy(LazyThreadSafetyMode.NONE, documentProvider)
+
+    private val parsedJson by lazy(LazyThreadSafetyMode.NONE) {
+        val text = rawBody ?: document.body()?.text().orEmpty()
+        runCatching { Json.parseToJsonElement(text) }.getOrNull()
+    }
+
+    companion object {
+        /** 按需懒解析 HTML DOM：纯 JSON 规则源无需构造 Jsoup Document。 */
+        fun fromRaw(
+            rawBody: String,
+            baseUri: String,
+            variables: Map<String, String> = emptyMap(),
+        ): HtmlEvaluator = HtmlEvaluator(
+            documentProvider = { org.jsoup.Jsoup.parse(rawBody, baseUri) },
+            variables = variables,
+            rawBody = rawBody,
+        )
+    }
 
     /** 列表规则：取出候选节点。选择器为空时返回根节点自身。 */
     fun evaluateList(rule: ListRule): List<Element> {
@@ -117,8 +142,7 @@ class HtmlEvaluator(
 
     private fun jsonValues(term: Term.Json): List<String> {
         val path = JsonRule.parsePath(term.path) ?: return emptyList()
-        val text = rawBody ?: document.body()?.text().orEmpty()
-        val element = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return emptyList()
+        val element = parsedJson ?: return emptyList()
         return listOfNotNull(JsonRule.lookup(element, path))
     }
 }

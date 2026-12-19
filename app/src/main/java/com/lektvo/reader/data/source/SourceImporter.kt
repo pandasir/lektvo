@@ -2,9 +2,11 @@ package com.lektvo.reader.data.source
 
 import com.lektvo.reader.data.db.SourceDao
 import com.lektvo.reader.data.db.SourceEntity
-import com.lektvo.reader.domain.source.SourceKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -60,50 +62,69 @@ class SourceImporter(
         var failed = 0
         var total = 0
 
+        val pending = ArrayList<SourceEntity>(BATCH_SIZE)
+        suspend fun flushPending() {
+            if (pending.isNotEmpty()) {
+                val batch = pending.toList()
+                pending.clear()
+                sourceDao.upsertPreservingUserState(batch)
+            }
+        }
+
         val sequence = SourceJson.json.decodeToSequence(stream, JsonElement.serializer())
-        for (element in sequence) {
-            currentCoroutineContext().ensureActive()
-            total++
-            try {
-                val dto = SourceJson.json.decodeFromJsonElement(SourceJson.Dto.serializer(), element)
-                when (val classified = SourceJson.classify(dto)) {
-                    is SourceJson.Classified.Book -> {
-                        val entity = entityOf(classified.source, SourceJson.SourceKindHolder.BOOK, element, defaultEnabled, existing)
-                        if (existing.add(entity.url)) added++ else updated++
-                        if (classified.needsScript) needsScript++
-                        sourceDao.upsertPreservingUserState(listOf(entity))
-                    }
+        try {
+            for (element in sequence) {
+                currentCoroutineContext().ensureActive()
+                total++
+                try {
+                    val dto = SourceJson.json.decodeFromJsonElement(SourceJson.Dto.serializer(), element)
+                    when (val classified = SourceJson.classify(dto)) {
+                        is SourceJson.Classified.Book -> {
+                            val entity = entityOf(classified.source, SourceJson.SourceKindHolder.BOOK, element, defaultEnabled, existing)
+                            if (existing.add(entity.url)) added++ else updated++
+                            if (classified.needsScript) needsScript++
+                            pending += entity
+                            if (pending.size >= BATCH_SIZE) flushPending()
+                        }
 
-                    is SourceJson.Classified.Rss -> {
-                        val entity = entityOf(classified.source, SourceJson.SourceKindHolder.RSS, element, defaultEnabled, existing)
-                        if (existing.add(entity.url)) added++ else updated++
-                        if (classified.needsScript) needsScript++
-                        sourceDao.upsertPreservingUserState(listOf(entity))
-                    }
+                        is SourceJson.Classified.Rss -> {
+                            val entity = entityOf(classified.source, SourceJson.SourceKindHolder.RSS, element, defaultEnabled, existing)
+                            if (existing.add(entity.url)) added++ else updated++
+                            if (classified.needsScript) needsScript++
+                            pending += entity
+                            if (pending.size >= BATCH_SIZE) flushPending()
+                        }
 
-                    is SourceJson.Classified.Unsupported -> {
-                        // 「源类型不支持」与「根本不是源」分开计数：前者是已知能力边界，后者是坏数据
-                        if (classified.reason.contains("源类型")) {
-                            unsupportedTypes++
-                        } else {
-                            unsupported[classified.reason] = (unsupported[classified.reason] ?: 0) + 1
+                        is SourceJson.Classified.Unsupported -> {
+                            // 「源类型不支持」与「根本不是源」分开计数：前者是已知能力边界，后者是坏数据
+                            if (classified.reason.contains("源类型")) {
+                                unsupportedTypes++
+                            } else {
+                                unsupported[classified.reason] = (unsupported[classified.reason] ?: 0) + 1
+                            }
+                        }
+
+                        is SourceJson.Classified.Invalid -> {
+                            failed++
+                            if (failureReasons.size < MAX_REASONS) failureReasons += classified.reason
                         }
                     }
-
-                    is SourceJson.Classified.Invalid -> {
-                        failed++
-                        if (failureReasons.size < MAX_REASONS) failureReasons += classified.reason
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    failed++
+                    if (failureReasons.size < MAX_REASONS) {
+                        failureReasons += "第 $total 条解析失败：${error.message ?: error::class.simpleName}"
                     }
                 }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                failed++
-                if (failureReasons.size < MAX_REASONS) {
-                    failureReasons += "第 $total 条解析失败：${error.message ?: error::class.simpleName}"
-                }
+                onProgress(total)
             }
-            onProgress(total)
+            flushPending()
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                flushPending()
+            }
+            throw cancelled
         }
 
         return ImportSummary(
@@ -155,5 +176,6 @@ class SourceImporter(
 
     companion object {
         private const val MAX_REASONS = 5
+        private const val BATCH_SIZE = 128
     }
 }

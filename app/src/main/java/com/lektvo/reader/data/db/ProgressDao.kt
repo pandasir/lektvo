@@ -12,6 +12,9 @@ interface ProgressDao {
     @Query("SELECT * FROM reading_progress WHERE bookId = :bookId")
     suspend fun find(bookId: String): ProgressEntity?
 
+    @Query("SELECT * FROM reading_progress WHERE bookId = :bookId")
+    fun observe(bookId: String): Flow<ProgressEntity?>
+
     @Query("SELECT * FROM reading_progress")
     fun observeAll(): Flow<List<ProgressEntity>>
 

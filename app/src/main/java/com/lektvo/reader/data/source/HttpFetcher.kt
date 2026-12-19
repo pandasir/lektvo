@@ -50,7 +50,11 @@ sealed class FetchFailure(message: String, cause: Throwable? = null) : Exception
 
     class Http(val code: Int, url: String) : FetchFailure("站点返回 $code：$url")
 
-    class Network(url: String, cause: Throwable) : FetchFailure("网络不可达：$url", cause)
+    class Network(
+        url: String,
+        cause: Throwable,
+        val retryable: Boolean = true,
+    ) : FetchFailure("网络不可达：$url", cause)
 }
 
 /**
@@ -67,6 +71,8 @@ class HttpFetcher(
     private val limiter: RequestLimiter = RequestLimiter(),
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     private val retries: Int = 1,
+    private val maxBodyBytes: Int = DEFAULT_MAX_BODY_BYTES,
+    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) {
 
     private val effectiveClient: OkHttpClient = if (
@@ -100,7 +106,7 @@ class HttpFetcher(
             } catch (failure: FetchFailure) {
                 lastError = failure
                 val retryable = failure is FetchFailure.Timeout ||
-                    failure is FetchFailure.Network ||
+                    (failure is FetchFailure.Network && failure.retryable) ||
                     (failure is FetchFailure.Http && failure.code >= 500)
                 if (!retryable || attempt == retries) throw failure
                 attempt++
@@ -139,10 +145,16 @@ class HttpFetcher(
             }
             try {
                 response.use { res ->
-                    val rawBytes = res.body?.bytes() ?: ByteArray(0)
                     currentCoroutineContext().ensureActive()
                     if (!res.isSuccessful) throw FetchFailure.Http(res.code, request.url)
-                    val headerCharset = res.body?.contentType()?.charset()
+                    val bodyObj = res.body
+                    val rawBytes = if (bodyObj == null) {
+                        ByteArray(0)
+                    } else {
+                        readBoundedBody(bodyObj, request.url, maxBodyBytes)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val headerCharset = bodyObj?.contentType()?.charset()
                     val text = decodeResponseBody(rawBytes, headerCharset)
                     FetchResponse(
                         code = res.code,
@@ -185,6 +197,15 @@ class HttpFetcher(
                 response.use { res ->
                     if (!res.isSuccessful) throw FetchFailure.Http(res.code, url)
                     val body = res.body ?: throw FetchFailure.Network(url, IOException("empty body"))
+                    val declaredLen = body.contentLength()
+                    if (declaredLen > maxDownloadBytes) {
+                        throw FetchFailure.Network(
+                            url,
+                            IOException("下载文件体积超过上限（$declaredLen > $maxDownloadBytes bytes）"),
+                            retryable = false,
+                        )
+                    }
+                    var total = 0L
                     target.outputStream().use { out ->
                         val buffer = ByteArray(16 * 1024)
                         val input = body.byteStream()
@@ -192,6 +213,14 @@ class HttpFetcher(
                             currentCoroutineContext().ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
+                            total += n
+                            if (total > maxDownloadBytes) {
+                                throw FetchFailure.Network(
+                                    url,
+                                    IOException("下载文件体积超过上限（>$maxDownloadBytes bytes）"),
+                                    retryable = false,
+                                )
+                            }
                             out.write(buffer, 0, n)
                         }
                     }
@@ -200,13 +229,17 @@ class HttpFetcher(
                 runCatching { target.delete() }
                 throw cancel
             } catch (timeout: SocketTimeoutException) {
+                runCatching { target.delete() }
                 throw FetchFailure.Timeout(url)
             } catch (interrupted: InterruptedIOException) {
+                runCatching { target.delete() }
                 if (cancelledByCoroutine.get()) throw CancellationException("HTTP download cancelled")
                 throw FetchFailure.Timeout(url)
             } catch (failure: FetchFailure) {
+                runCatching { target.delete() }
                 throw failure
             } catch (io: IOException) {
+                runCatching { target.delete() }
                 if (cancelledByCoroutine.get()) throw CancellationException("HTTP download cancelled")
                 throw FetchFailure.Network(url, io)
             } finally {
@@ -246,6 +279,42 @@ class HttpFetcher(
             )
         }
 
+    private suspend fun readBoundedBody(
+        body: okhttp3.ResponseBody,
+        url: String,
+        maxBytes: Int,
+    ): ByteArray {
+        val declaredLen = body.contentLength()
+        if (declaredLen > maxBytes.toLong()) {
+            throw FetchFailure.Network(
+                url,
+                IOException("响应体积超过上限（$declaredLen > $maxBytes bytes）"),
+                retryable = false,
+            )
+        }
+        val initialCap = if (declaredLen in 1..maxBytes.toLong()) declaredLen.toInt().coerceAtMost(64 * 1024) else 8 * 1024
+        val out = java.io.ByteArrayOutputStream(initialCap)
+        val buffer = ByteArray(8 * 1024)
+        val input = body.byteStream()
+        var total = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = input.read(buffer)
+            if (n < 0) break
+            if (n == 0) continue
+            total += n
+            if (total > maxBytes) {
+                throw FetchFailure.Network(
+                    url,
+                    IOException("响应体积超过上限（>$maxBytes bytes）"),
+                    retryable = false,
+                )
+            }
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     private fun inferPostMediaType(body: String) =
         if (body.trimStart().let { it.startsWith("{") || it.startsWith("[") }) {
             "application/json; charset=utf-8".toMediaType()
@@ -281,22 +350,70 @@ class HttpFetcher(
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 10_000L
+        const val DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024 // 10 MiB
+        const val DEFAULT_MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024 // 64 MiB
+        private const val MAX_COOKIE_DOMAINS = 512
         private val META_CHARSET_REGEX = Regex("""(?i)<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_-]+)""")
 
-        /** 共享 CookieJar：按域隔离，进程内有效（不做跨启动持久化，避免把登录态写盘）。 */
+        private data class CookieKey(
+            val domain: String,
+            val path: String,
+            val name: String,
+        )
+
+        /** 共享 CookieJar：按 RFC 6265 校验 domain/path/secure 并清理过期项，进程内有效（不写盘）。 */
         fun cookieJar(): CookieJar = object : CookieJar {
-            private val store = ConcurrentHashMap<String, ConcurrentHashMap<String, Cookie>>()
+            private val store = ConcurrentHashMap<String, ConcurrentHashMap<CookieKey, Cookie>>()
 
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                val hostMap = store.getOrPut(url.host) { ConcurrentHashMap() }
+                if (cookies.isEmpty()) return
+                val now = System.currentTimeMillis()
+                if (store.size >= MAX_COOKIE_DOMAINS) {
+                    pruneExpired(now)
+                    if (store.size >= MAX_COOKIE_DOMAINS) store.clear()
+                }
                 cookies.forEach { cookie ->
-                    hostMap[cookie.name] = cookie
+                    val key = CookieKey(cookie.domain, cookie.path, cookie.name)
+                    if (cookie.expiresAt <= now) {
+                        store[cookie.domain]?.remove(key)
+                    } else {
+                        val domainMap = store.computeIfAbsent(cookie.domain) { ConcurrentHashMap() }
+                        domainMap[key] = cookie
+                    }
                 }
             }
 
             override fun loadForRequest(url: HttpUrl): List<Cookie> {
                 val now = System.currentTimeMillis()
-                return store[url.host]?.values?.filter { it.expiresAt > now }.orEmpty()
+                val matched = ArrayList<Cookie>()
+                var domain = url.host
+                while (true) {
+                    val domainMap = store[domain]
+                    if (domainMap != null) {
+                        val iter = domainMap.entries.iterator()
+                        while (iter.hasNext()) {
+                            val cookie = iter.next().value
+                            if (cookie.expiresAt <= now) {
+                                iter.remove()
+                            } else if (cookie.matches(url)) {
+                                matched.add(cookie)
+                            }
+                        }
+                    }
+                    val dot = domain.indexOf('.')
+                    if (dot < 0 || dot == domain.lastIndex) break
+                    domain = domain.substring(dot + 1)
+                }
+                return matched
+            }
+
+            private fun pruneExpired(now: Long) {
+                val domainIter = store.entries.iterator()
+                while (domainIter.hasNext()) {
+                    val map = domainIter.next().value
+                    map.entries.removeIf { it.value.expiresAt <= now }
+                    if (map.isEmpty()) domainIter.remove()
+                }
             }
         }
 

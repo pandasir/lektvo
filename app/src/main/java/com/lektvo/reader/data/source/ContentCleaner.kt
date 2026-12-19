@@ -25,6 +25,12 @@ object ContentCleaner {
         Regex("""\s*请记住(本站|本书)?(域名)?[:：]?\s*\S*\s*$"""),
     )
 
+    private val BR_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+    private val BLOCK_END_REGEX = Regex("""</(p|div|h[1-6]|li|tr)>""", RegexOption.IGNORE_CASE)
+    private val SCRIPT_TAG_REGEX = Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
+    private val STYLE_TAG_REGEX = Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE)
+    private val ANY_TAG_REGEX = Regex("""<[^>]+>""")
+
     /**
      * @param html 正文规则的抽取结果，可能是 html 也可能是纯文本
      */
@@ -36,12 +42,12 @@ object ContentCleaner {
 
     fun toPlainText(html: String): String {
         val withBreaks = html
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</(p|div|h[1-6]|li|tr)>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(BR_REGEX, "\n")
+            .replace(BLOCK_END_REGEX, "\n")
         return withBreaks
-            .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""<[^>]+>"""), "")
+            .replace(SCRIPT_TAG_REGEX, "")
+            .replace(STYLE_TAG_REGEX, "")
+            .replace(ANY_TAG_REGEX, "")
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")

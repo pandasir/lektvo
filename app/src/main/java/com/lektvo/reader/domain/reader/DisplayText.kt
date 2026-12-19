@@ -64,10 +64,18 @@ class DisplayText(
             indentChars: Int = 2,
             /** false 时首段不补缩进：章节标题要居中，不能顶著两个全角空格 */
             indentFirstParagraph: Boolean = true,
+            /** 非空时在产出超过该呈现字符数后提前停止扫描，供超长章节首屏前缀快排省去 90%+ 内存与扫描。 */
+            maxDisplayChars: Int? = null,
         ): DisplayText {
             val effectiveIndent = indentChars.coerceIn(0, 4)
             val length = chapterText.length
-            val initialCapacity = length + length / 8 + 16
+            val fullEstimate = length + length / 8 + 16
+            val initialCapacity = if (maxDisplayChars != null && maxDisplayChars > 0) {
+                minOf(fullEstimate, maxDisplayChars + 256)
+            } else {
+                fullEstimate
+            }
+            val stopAfter = if (maxDisplayChars != null && maxDisplayChars > 0) maxDisplayChars + 2 else Int.MAX_VALUE
             val builder = StringBuilder(initialCapacity)
             var mapping = IntArray(initialCapacity)
             var generated = BooleanArray(initialCapacity)
@@ -83,7 +91,7 @@ class DisplayText(
 
             var wroteAny = false
             var cursor = 0
-            while (cursor <= length) {
+            while (cursor <= length && mapSize < stopAfter) {
                 var lineEnd = cursor
                 while (lineEnd < length && chapterText[lineEnd] != '\n' && chapterText[lineEnd] != '\r') {
                     lineEnd++
@@ -104,7 +112,15 @@ class DisplayText(
                             appendMapping(start, decoration = true)
                         }
                     }
-                    for (i in start until end) {
+                    val remainingNeeded = (stopAfter - mapSize).coerceAtLeast(1)
+                    val copyEnd = if (end - start > remainingNeeded) {
+                        var cut = start + remainingNeeded
+                        if (cut < end && chapterText[cut].isLowSurrogate()) cut++
+                        cut
+                    } else {
+                        end
+                    }
+                    for (i in start until copyEnd) {
                         builder.append(chapterText[i])
                         appendMapping(i)
                     }

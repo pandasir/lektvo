@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lektvo.reader.R
 import com.lektvo.reader.domain.keepsake.BookSeal
+import com.lektvo.reader.ui.common.theme.AppFonts
 import com.lektvo.reader.ui.common.theme.Clay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -101,7 +102,7 @@ private fun lettering(context: android.content.Context, jacket: Jacket, title: S
 private fun drawJacket(context: android.content.Context, canvas: Canvas, jacket: Jacket, title: String, author: String?, width: Int) {
     canvas.scale(width / 144f, width / 144f)
     val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = context.resources.getFont(R.font.source_han_serif)
+        typeface = AppFonts.serif(context)
         color = jacket.ink
         textAlign = android.graphics.Paint.Align.CENTER
     }
@@ -242,10 +243,9 @@ fun BookCover(
                     .padding(if (maxWidth <= 76.dp) 4.dp else 6.dp),
             )
         }
-        if (onTint != null) LaunchedEffect(bitmap, jacket, targetWidth) {
+        if (onTint != null) LaunchedEffect(bookId, bitmap, jacket, targetWidth) {
             val color = withContext(Dispatchers.Default) {
-                val sample = bitmap ?: store.artwork(container.appContext.resources, jacket.image, targetWidth)
-                store.sampleColor(sample)
+                store.coverColor(container.appContext.resources, bookId, bitmap, jacket.image, targetWidth)
             }
             onTint(Color(color))
         }
@@ -268,7 +268,9 @@ fun PaperScene(wide: Boolean, tint: Color, modifier: Modifier) {
     BoxWithConstraints(modifier) {
         val targetWidth = if (maxWidth.value.isFinite()) with(density) { maxWidth.roundToPx() } else 0
         val targetHeight = if (maxHeight.value.isFinite()) with(density) { maxHeight.roundToPx() } else 0
-        val bitmap by produceState<ImageBitmap?>(null, scene, targetWidth, targetHeight) {
+        val widthBucket = ((targetWidth + 63) / 64) * 64
+        val heightBucket = ((targetHeight + 63) / 64) * 64
+        val bitmap by produceState<ImageBitmap?>(null, scene, widthBucket, heightBucket) {
             value = withContext(Dispatchers.Default) {
                 store.paperScene(context.resources, scene, targetWidth, targetHeight)
                     ?.asImageBitmap()

@@ -19,20 +19,29 @@ fun ChapterLayout.hitText(x: Float, y: Float, nearest: Boolean = false): TextRan
 }
 
 fun ChapterLayout.visibleText(top: Float, bottom: Float): TextRange? {
-    if (bottom <= top || lines.isEmpty()) return null
+    val lineCount = layout.lineCount
+    if (bottom <= top || lineCount <= 0 || sourceText.isEmpty()) return null
     val first = layout.getLineForVertical(top.toInt().coerceAtLeast(0))
     val last = layout.getLineForVertical(bottom.toInt().coerceAtLeast(0))
-    var start: Int? = null
-    var end: Int? = null
+    var firstOriginal: Int? = null
+    var lastOriginal: Int? = null
     for (index in first..last) {
-        val line = lines[index]
-        if (line.top < top || line.bottom > bottom) continue
-        val lineStart = (line.start until line.end).firstNotNullOfOrNull(displayText::originalAt) ?: continue
-        val lineEnd = (line.end - 1 downTo line.start).firstNotNullOfOrNull(displayText::originalAt) ?: continue
-        if (start == null) start = graphemeAt(lineStart).start
-        end = graphemeAt(lineEnd).end
+        val lineTop = layout.getLineTop(index).toFloat()
+        val lineBottom = layout.getLineBottom(index).toFloat()
+        if (lineTop < top || lineBottom > bottom) continue
+        val lineStartOffset = layout.getLineStart(index)
+        val lineEndOffset = layout.getLineEnd(index)
+        val lineStart = (lineStartOffset until lineEndOffset).firstNotNullOfOrNull(displayText::originalAt) ?: continue
+        val lineEnd = (lineEndOffset - 1 downTo lineStartOffset).firstNotNullOfOrNull(displayText::originalAt) ?: continue
+        if (firstOriginal == null) firstOriginal = lineStart
+        lastOriginal = lineEnd
     }
-    return if (start != null && end != null && end > start) TextRange(start, end) else null
+    val rawStart = firstOriginal ?: return null
+    val rawEnd = lastOriginal ?: return null
+    val iterator = BreakIterator.getCharacterInstance().apply { setText(sourceText) }
+    val start = graphemeRangeWith(iterator, sourceText.length, rawStart).start
+    val end = graphemeRangeWith(iterator, sourceText.length, rawEnd).end
+    return if (end > start) TextRange(start, end) else null
 }
 
 fun ChapterLayout.displayRange(range: TextRange): IntRange? {
@@ -42,7 +51,16 @@ fun ChapterLayout.displayRange(range: TextRange): IntRange? {
 }
 
 fun ChapterLayout.graphemeAt(offset: Int): TextRange {
+    val len = sourceText.length
+    require(len > 0) { "sourceText is empty" }
     val iterator = BreakIterator.getCharacterInstance().apply { setText(sourceText) }
-    val start = if (iterator.isBoundary(offset)) offset else iterator.preceding(offset)
-    return TextRange(start, iterator.following(start))
+    return graphemeRangeWith(iterator, len, offset)
+}
+
+private fun graphemeRangeWith(iterator: BreakIterator, textLength: Int, offset: Int): TextRange {
+    val clamped = offset.coerceIn(0, textLength - 1)
+    val start = if (iterator.isBoundary(clamped)) clamped else iterator.preceding(clamped).coerceAtLeast(0)
+    val next = iterator.following(start)
+    val end = if (next == BreakIterator.DONE || next <= start) textLength else next
+    return TextRange(start, end)
 }

@@ -73,18 +73,22 @@ class ReadingKeepsakeRepository(
 
     fun observeStats(zone: ZoneId = ZoneId.systemDefault()): Flow<ReadingStatsSummary> =
         combine(
-            keepsakeDao.observeAllKeepsakes(),
-            sessionDao.observeAllSessions(),
-            memoryDao.observeAll(),
-        ) { keepsakes, sessions, memories ->
-            computeReadingStats(
-                keepsakes = keepsakes.map { it.toDomain() },
-                sessionDurationsMs = sessions.map { it.durationMs },
-                sessionNewChars = sessions.map { it.newChars },
-                sessionEndedAt = sessions.map { it.endedAt },
-                annotationCount = memories.count { it.kind == "note" },
-                clueCount = memories.count { it.kind == "clue" },
-                zone = zone,
+            keepsakeDao.observeCompletedRoundCounts(),
+            sessionDao.observeSessionAggregate(),
+            sessionDao.observeActiveSessionTimestamps(),
+            memoryDao.observeKindCounts(),
+        ) { roundCounts, sessionAgg, endedAtList, kindCounts ->
+            val activeDays = endedAtList
+                .mapTo(HashSet()) { java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+                .size
+            ReadingStatsSummary(
+                completedBooks = roundCounts.count { it.completedRounds > 0 },
+                completedRounds = roundCounts.sumOf { it.completedRounds },
+                totalReadingDurationMs = sessionAgg.totalDurationMs.coerceAtLeast(0L),
+                totalNewChars = sessionAgg.totalNewChars.coerceAtLeast(0L),
+                totalAnnotations = kindCounts.annotations.coerceAtLeast(0),
+                totalClues = kindCounts.clues.coerceAtLeast(0),
+                activeDays = activeDays,
             )
         }
 

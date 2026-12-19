@@ -27,17 +27,35 @@ class PaginationEngine {
     companion object {
         /** 章节标题相对正文的放大倍数 */
         const val TITLE_SCALE = 1.35f
+        private val FALLBACK_SECTION_TITLE_REGEX = Regex("第[0-9]+节")
+        private val CHAPTER_HEADING_PREFIX_REGEX = Regex("^第[零一二三四五六七八九十百千万0-9]+[章节回卷]")
 
         private fun startsWithTitle(chapterText: String, title: String?): Boolean {
             if (title.isNullOrBlank()) return false
             val first = chapterText.lineSequence()
                 .firstOrNull { it.isNotBlank() }?.trim() ?: return false
+            val maxReasonableLen = maxOf(title.length * 2 + 32, 120)
+            if (first.length > maxReasonableLen) return false
             val normalizedTitle = title.filterNot { it.isWhitespace() }
             val normalizedFirst = first.filterNot { it.isWhitespace() }
             if (normalizedTitle.isEmpty() || normalizedFirst.isEmpty()) return false
             return normalizedFirst == normalizedTitle ||
-                (normalizedTitle.matches(Regex("第[0-9]+节")) && normalizedFirst.length < 70 &&
-                    normalizedFirst.contains(Regex("^第[零一二三四五六七八九十百千万0-9]+[章节回卷]")))
+                (FALLBACK_SECTION_TITLE_REGEX.matches(normalizedTitle) && normalizedFirst.length < 70 &&
+                    CHAPTER_HEADING_PREFIX_REGEX.containsMatchIn(normalizedFirst))
+        }
+
+        /** 直接包装 StaticLayout 原生行度量数组，避免每章分配数千个装箱 LineMetrics 对象。 */
+        private class StaticLayoutLines(
+            private val layout: StaticLayout,
+        ) : AbstractList<LineMetrics>(), RandomAccess {
+            override val size: Int get() = layout.lineCount
+
+            override fun get(index: Int): LineMetrics = LineMetrics(
+                top = layout.getLineTop(index).toFloat(),
+                bottom = layout.getLineBottom(index).toFloat(),
+                start = layout.getLineStart(index),
+                end = layout.getLineEnd(index),
+            )
         }
 
         /**
@@ -88,7 +106,14 @@ class PaginationEngine {
         fingerprint: String = chapterFingerprint(chapterText),
     ): ChapterLayout {
         val hasTitle = startsWithTitle(chapterText, title)
-        val body = DisplayText.from(chapterText, settings.indentChars, indentFirstParagraph = !hasTitle)
+        val headingPrefixLen = if (!hasTitle && !title.isNullOrBlank()) title.trim().length + 1 else 0
+        val bodyMaxChars = maxChars?.let { (it - headingPrefixLen).coerceAtLeast(1) }
+        val body = DisplayText.from(
+            chapterText = chapterText,
+            indentChars = settings.indentChars,
+            indentFirstParagraph = !hasTitle,
+            maxDisplayChars = bodyMaxChars,
+        )
         val full = if (!hasTitle && !title.isNullOrBlank()) body.withHeading(title) else body
         val partial = maxChars != null && full.text.length > maxChars
         val display = if (partial) truncateAtParagraph(full, maxChars!!) else full
@@ -122,30 +147,27 @@ class PaginationEngine {
                     titleEnd,
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
-            }
-            if (extra > 0 || titleEnd > 0) {
-                var start = 0
-                while (start <= length) {
-                    val newline = indexOf('\n', start)
-                    val end = if (newline < 0) length else newline
-                    if (end > start) {
-                        val gap = if (start == 0 && titleEnd > 0) {
-                            extra + decoration
-                        } else {
-                            extra
-                        }
-                        if (gap > 0) {
-                            setSpan(
-                                ParagraphSpacingSpan(gap.toInt(), baseMetrics.descent, baseMetrics.bottom),
-                                start,
-                                end,
-                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                            )
-                        }
-                    }
-                    if (newline < 0) break
-                    start = newline + 1
+                val titleGap = (extra + decoration).toInt()
+                if (titleGap > 0) {
+                    setSpan(
+                        ParagraphSpacingSpan(titleGap, baseMetrics.descent, baseMetrics.bottom),
+                        0,
+                        titleEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
                 }
+            }
+            // 正文共用单个覆盖剩余区间的 LineHeightSpan（chooseHeight 已自行识别段尾换行），
+            // 避免逐段挂几千个 Span 导致 SpannableStringInternal.getSpans 退化为 O(P^2)。
+            val bodyStart = if (titleEnd > 0) (titleEnd + 1).coerceAtMost(length) else 0
+            val bodyGap = extra.toInt()
+            if (bodyGap > 0 && bodyStart < length) {
+                setSpan(
+                    ParagraphSpacingSpan(bodyGap, baseMetrics.descent, baseMetrics.bottom),
+                    bodyStart,
+                    length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
             }
         }
 
@@ -160,16 +182,7 @@ class PaginationEngine {
             builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
         }
         val layout = builder.build()
-
-        val lines = ArrayList<LineMetrics>(layout.lineCount)
-        for (i in 0 until layout.lineCount) {
-            lines += LineMetrics(
-                top = layout.getLineTop(i).toFloat(),
-                bottom = layout.getLineBottom(i).toFloat(),
-                start = layout.getLineStart(i),
-                end = layout.getLineEnd(i),
-            )
-        }
+        val lines = StaticLayoutLines(layout)
 
         return ChapterLayout(
             displayText = display,

@@ -18,6 +18,12 @@ interface ChapterDao {
     @Query("SELECT * FROM chapter WHERE bookId = :bookId AND ordinal = :ordinal")
     suspend fun find(bookId: String, ordinal: Int): ChapterEntity?
 
+    @Query("SELECT * FROM chapter WHERE bookId = :bookId AND remoteUrl = :remoteUrl ORDER BY ordinal ASC LIMIT 1")
+    suspend fun findByRemoteUrl(bookId: String, remoteUrl: String): ChapterEntity?
+
+    @Query("SELECT * FROM chapter WHERE bookId = :bookId AND remoteUrl IS NULL AND byteStart = :byteStart ORDER BY ordinal ASC LIMIT 1")
+    suspend fun findByByteStart(bookId: String, byteStart: Long): ChapterEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(chapters: List<ChapterEntity>)
 

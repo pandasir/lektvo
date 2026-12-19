@@ -256,24 +256,76 @@ class ReadingMemoryRepository(
         val ranges: List<TextRange>,
     )
 
+    data class ValidChapterReadMeta(
+        val chapter: Chapter,
+        val fingerprint: String,
+        val ranges: List<TextRange>,
+    )
+
+    /**
+     * 流式逐章核验已读正文：同一时刻堆内存中最多只保留一章正文字符串，
+     * 单章查询（[chapterKeys] 仅 1 项）直接走主键前缀与索引，不拉取全书章节列表。
+     */
+    suspend fun forEachValidReadState(
+        bookId: String,
+        round: Int? = null,
+        chapterKeys: Set<String>? = null,
+        consume: suspend (ValidChapterReadState) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        if (chapterKeys != null && chapterKeys.isEmpty()) return@withContext
+        val readingRound = round ?: activeRound(bookId)
+        if (chapterKeys != null && chapterKeys.size == 1) {
+            val onlyKey = chapterKeys.first()
+            val rows = dao.rangesForChapter(bookId, readingRound, onlyKey)
+            if (rows.isEmpty()) return@withContext
+            val chapter = books.chapterByMemoryKey(bookId, onlyKey) ?: return@withContext
+            val text = loadLocal(chapter)?.takeIf(String::isNotEmpty) ?: return@withContext
+            val fingerprint = chapterFingerprint(text)
+            val ranges = validRanges(rows, fingerprint, text.length)
+            if (ranges.isNotEmpty()) {
+                consume(ValidChapterReadState(chapter, fingerprint, text, ranges))
+            }
+            return@withContext
+        }
+        val rowsByKey = dao.ranges(bookId, readingRound)
+            .let { rows -> if (chapterKeys == null) rows else rows.filter { it.chapterKey in chapterKeys } }
+            .groupBy { it.chapterKey }
+        if (rowsByKey.isEmpty()) return@withContext
+        for (chapter in books.chapters(bookId)) {
+            currentCoroutineContext().ensureActive()
+            val rows = rowsByKey[chapter.memoryKey()] ?: continue
+            val text = loadLocal(chapter)?.takeIf(String::isNotEmpty) ?: continue
+            val fingerprint = chapterFingerprint(text)
+            val ranges = validRanges(rows, fingerprint, text.length)
+            if (ranges.isNotEmpty()) {
+                consume(ValidChapterReadState(chapter, fingerprint, text, ranges))
+            }
+        }
+    }
+
+    /** 仅保留核验后的元信息（指纹与已读区间），立即可回收各章完整正文 String。 */
+    suspend fun validReadMetas(
+        bookId: String,
+        round: Int? = null,
+        chapterKeys: Set<String>? = null,
+    ): List<ValidChapterReadMeta> {
+        val metas = ArrayList<ValidChapterReadMeta>()
+        forEachValidReadState(bookId, round, chapterKeys) { state ->
+            metas += ValidChapterReadMeta(state.chapter, state.fingerprint, state.ranges)
+        }
+        return metas
+    }
+
     suspend fun validReadStates(
         bookId: String,
         round: Int? = null,
         chapterKeys: Set<String>? = null,
-    ): List<ValidChapterReadState> = withContext(Dispatchers.IO) {
-        val readingRound = round ?: activeRound(bookId)
-        val rowsByKey = dao.ranges(bookId, readingRound)
-            .let { rows -> if (chapterKeys == null) rows else rows.filter { it.chapterKey in chapterKeys } }
-            .groupBy { it.chapterKey }
-        if (rowsByKey.isEmpty()) return@withContext emptyList()
-        books.chapters(bookId).mapNotNull { chapter ->
-            val rows = rowsByKey[chapter.memoryKey()] ?: return@mapNotNull null
-            val text = loadLocal(chapter) ?: return@mapNotNull null
-            if (text.isEmpty()) return@mapNotNull null
-            val fingerprint = chapterFingerprint(text)
-            val ranges = validRanges(rows, fingerprint, text.length)
-            if (ranges.isEmpty()) null else ValidChapterReadState(chapter, fingerprint, text, ranges)
+    ): List<ValidChapterReadState> {
+        val states = ArrayList<ValidChapterReadState>()
+        forEachValidReadState(bookId, round, chapterKeys) { state ->
+            states += state
         }
+        return states
     }
 
     suspend fun confirmedCharacterAliasGroups(bookId: String, round: Int? = null): List<String> = withContext(Dispatchers.IO) {
@@ -304,7 +356,7 @@ class ReadingMemoryRepository(
             check(chapterFingerprint(text) == passage.fingerprint && offset in passage.range.start until passage.range.end)
             db.withTransaction {
                 check(db.chapterDao().find(bookId, chapter.ordinal)?.toDomain()?.memoryKey() == key)
-                val rows = dao.ranges(bookId, activeRound(bookId)).filter { it.chapterKey == key }
+                val rows = dao.rangesForChapter(bookId, activeRound(bookId), key)
                 check(validRanges(rows, passage.fingerprint, text.length).any { offset in it.start until it.end })
                 books.saveProgress(bookId, chapter.ordinal, offset, chapter.remoteUrl)
             }
@@ -352,7 +404,7 @@ class ReadingMemoryRepository(
 
     suspend fun makeAnchor(chapter: Chapter, fingerprint: String, text: String, selection: TextRange): TextAnchor {
         val readingRound = activeRound(chapter.bookId)
-        val range = validRanges(dao.ranges(chapter.bookId, readingRound).filter { it.chapterKey == chapter.memoryKey() },
+        val range = validRanges(dao.rangesForChapter(chapter.bookId, readingRound, chapter.memoryKey()),
             fingerprint, text.length).firstOrNull { it.contains(selection) } ?: selection
         return anchor(chapter, text, fingerprint, selection, range)
     }
@@ -413,7 +465,7 @@ class ReadingMemoryRepository(
         if (if (forward) passage.range.end != current.length else passage.range.start != 0) return@withContext null
         val next = books.chapter(chapter.bookId, chapter.ordinal + if (forward) 1 else -1) ?: return@withContext null
         val text = loadLocal(next) ?: return@withContext null
-        val rows = dao.ranges(chapter.bookId, activeRound(chapter.bookId)).filter { it.chapterKey == next.memoryKey() }
+        val rows = dao.rangesForChapter(chapter.bookId, activeRound(chapter.bookId), next.memoryKey())
         val fingerprint = chapterFingerprint(text)
         val boundary = passage.searchBoundary
         val ranges = validRanges(rows, fingerprint, text.length)

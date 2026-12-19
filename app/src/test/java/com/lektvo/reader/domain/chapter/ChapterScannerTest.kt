@@ -220,4 +220,29 @@ class ChapterScannerTest {
         }
         assertEquals(malformed.length(), malformedResult.chapters.last().let { it.byteStart + it.byteLength })
     }
+
+    @Test
+    fun emergencyCutOnOver512KbGbkAndGb18030SingleLinePreservesEveryCharacter() {
+        // 以单字节 ASCII 'A' 开头使后续多字节序列整体错开奇偶边界，且全文无 '\n' 迫使触发 >512KB safeEmergencyCut
+        val gbkSource = "A" + "青石板上积着薄薄一层水光，少年把斗笠压得更低。".repeat(14_000)
+        val gbkFile = write(gbkSource, TextEncoding.GBK)
+        assertTrue("测试样本必须超过 MAX_LINE_BYTES (512KB)", gbkFile.length() > 524_288L)
+
+        val gbkResult = scan(gbkFile, TextEncoding.GBK)
+        assertTrue(gbkResult.usedFallback)
+        val gbkReconstructed = gbkResult.chapters.joinToString("") { readChapter(gbkFile, it, TextEncoding.GBK) }
+        assertEquals("GBK 超长单行紧急切分不应出现半字截断或乱码错位", gbkSource, gbkReconstructed)
+
+        // GB18030 四字节扩展字符（如 "𠮷" = 0x95 0x33 0xC2 0x31，含数字区字节 0x30..0x39）跨边界切分测试
+        val gb18030Source = "AB" + "少年走过𠮷祥茶肆，风雪愈急。".repeat(22_000)
+        val gb18030File = write(gb18030Source, TextEncoding.GB18030)
+        assertTrue("GB18030 测试样本必须超过 MAX_LINE_BYTES (512KB)", gb18030File.length() > 524_288L)
+
+        val gb18030Result = scan(gb18030File, TextEncoding.GB18030)
+        assertTrue(gb18030Result.usedFallback)
+        val gb18030Reconstructed = gb18030Result.chapters.joinToString("") {
+            readChapter(gb18030File, it, TextEncoding.GB18030)
+        }
+        assertEquals("GB18030 四字节字符跨块紧急切分不应出现截断或乱码", gb18030Source, gb18030Reconstructed)
+    }
 }

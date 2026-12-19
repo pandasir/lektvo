@@ -176,12 +176,12 @@ class KeepsakeImageExporter(
 
     /** 将书笺模型绘制为宣纸质感 PNG 位图；隐藏感想时不绘制感想区域。 */
     fun renderBitmap(model: KeepsakeCardModel, widthPx: Int = 1080): Bitmap {
-        val serif = runCatching { context.resources.getFont(R.font.source_han_serif) }.getOrNull() ?: Typeface.SERIF
+        val serif = com.lektvo.reader.ui.common.theme.AppFonts.serif(context)
         val padding = 96f
         val contentWidth = (widthPx - padding * 2).toInt()
 
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(serif, Typeface.BOLD)
+            typeface = com.lektvo.reader.ui.common.theme.AppFonts.serifBold(context)
             color = Color.parseColor("#202C27")
             textSize = 64f
         }

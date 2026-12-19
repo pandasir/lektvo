@@ -106,6 +106,18 @@ fun SourceEntity.toDomain(): Source = Source(
     customOrder = customOrder,
 )
 
+fun SourceSummaryRow.toDomain(): Source = Source(
+    url = url,
+    kind = SourceKind.entries.firstOrNull { it.name == kind } ?: SourceKind.BOOK,
+    name = name,
+    group = groupName,
+    enabled = enabled,
+    needsScript = needsScript,
+    ruleJson = "",
+    lastImportedAt = lastImportedAt,
+    customOrder = customOrder,
+)
+
 fun Source.toEntity(): SourceEntity = SourceEntity(
     url = url,
     kind = kind.name,

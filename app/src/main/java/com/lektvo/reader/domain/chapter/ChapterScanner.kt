@@ -19,8 +19,62 @@ import java.nio.charset.CodingErrorAction
  * 代价是多一次解码，换来的是不必把上百万个候选位置同时留在内存里。
  */
 private fun encodeLen(text: String, from: Int, to: Int, charset: Charset): Long {
-    if (from >= to) return 0
-    return text.substring(from, to).toByteArray(charset).size.toLong()
+    if (from >= to) return 0L
+    when (charset) {
+        Charsets.UTF_8 -> {
+            var bytes = 0L
+            var i = from
+            while (i < to) {
+                val c = text[i]
+                when {
+                    c.code < 0x80 -> {
+                        bytes += 1L
+                        i++
+                    }
+                    c.code < 0x800 -> {
+                        bytes += 2L
+                        i++
+                    }
+                    c.isHighSurrogate() -> {
+                        if (i + 1 < to && text[i + 1].isLowSurrogate()) {
+                            bytes += 4L
+                            i += 2
+                        } else {
+                            // 孤立代理项回退给标准库处理（UTF-8 替换为 '?' 占 1 字节）
+                            return text.substring(from, to).toByteArray(charset).size.toLong()
+                        }
+                    }
+                    c.isLowSurrogate() -> {
+                        return text.substring(from, to).toByteArray(charset).size.toLong()
+                    }
+                    else -> {
+                        bytes += 3L
+                        i++
+                    }
+                }
+            }
+            return bytes
+        }
+        Charsets.UTF_16LE, Charsets.UTF_16BE -> {
+            var i = from
+            while (i < to) {
+                val c = text[i]
+                if (c.isHighSurrogate()) {
+                    if (i + 1 < to && text[i + 1].isLowSurrogate()) {
+                        i += 2
+                        continue
+                    }
+                    return text.substring(from, to).toByteArray(charset).size.toLong()
+                }
+                if (c.isLowSurrogate()) {
+                    return text.substring(from, to).toByteArray(charset).size.toLong()
+                }
+                i++
+            }
+            return (to - from) * 2L
+        }
+        else -> return text.substring(from, to).toByteArray(charset).size.toLong()
+    }
 }
 
 class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT) {
@@ -82,12 +136,28 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
 
     // ---------------------------------------------------------------- pass 1
 
+    /** 原始长整型动态数组，避免数万章多规则匹配时产生十余万个装箱 `java.lang.Long`。 */
+    private class LongList(initialCapacity: Int = 64) {
+        private var data = LongArray(initialCapacity)
+        var size: Int = 0
+            private set
+
+        fun add(value: Long) {
+            if (size == data.size) {
+                data = data.copyOf(data.size * 2)
+            }
+            data[size++] = value
+        }
+
+        fun toLongArray(): LongArray = data.copyOf(size)
+    }
+
     private class Acc(val rule: ChapterRule) {
         var hits = 0
         var lastChar = -1L
         var gapSum = 0L
         var overflow = false
-        val positions = ArrayList<Long>()
+        val positions = LongList()
 
         fun averageGap(): Double = if (hits > 1) gapSum.toDouble() / (hits - 1) else 0.0
     }
@@ -97,6 +167,8 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
     private fun scanRules(input: InputStream, encoding: TextEncoding, charset: Charset): FirstPass {
         val stats = LinkedHashMap<String, Acc>()
         rules.forEach { stats[it.id] = Acc(it) }
+        val accList = stats.values.toTypedArray()
+        val maxRuleTitleLen = rules.maxOfOrNull { it.maxTitleLength } ?: 0
         var streamChars = 0L
 
         val totalBytes = readChunks(input, encoding, charset) { text, _, _, _, chunkCharBase ->
@@ -106,10 +178,19 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                 if (end < 0) end = text.length
                 var lineEnd = end
                 if (lineEnd > i && text[lineEnd - 1] == '\r') lineEnd--
-                val line = text.substring(i, lineEnd).trimStart('\uFEFF').trim()
-                if (line.isNotEmpty()) {
+
+                // 先在原字符串上跳过 BOM 与首尾空白并检查长度上限，过滤掉 >85% 的长正文行，避免每行 substring+trim 分配
+                var s = i
+                while (s < lineEnd && text[s] == '\uFEFF') s++
+                while (s < lineEnd && text[s].isWhitespace()) s++
+                var e = lineEnd
+                while (e > s && text[e - 1].isWhitespace()) e--
+                val trimmedLen = e - s
+
+                if (trimmedLen in 1..maxRuleTitleLen) {
+                    val line = text.substring(s, e)
                     val pos = chunkCharBase + i
-                    stats.values.forEach { acc ->
+                    for (acc in accList) {
                         if (acc.rule.matches(line)) {
                             acc.hits++
                             if (acc.lastChar >= 0) acc.gapSum += pos - acc.lastChar
@@ -305,46 +386,56 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
     ): Long {
         var byteBase = 0L
         var charBase = 0L
-        var carry = ByteArray(0)
-        val buffer = ByteArray(BLOCK_SIZE)
+        var work = ByteArray(BLOCK_SIZE * 2)
+        var carryLen = 0
         try {
             while (true) {
-                val read = input.read(buffer)
+                if (work.size - carryLen < BLOCK_SIZE) {
+                    val nextCap = maxOf(work.size * 2, carryLen + BLOCK_SIZE)
+                    work = work.copyOf(nextCap)
+                }
+                val read = input.read(work, carryLen, BLOCK_SIZE)
                 if (read <= 0) break
-                val all = ByteArray(carry.size + read)
-                carry.copyInto(all, 0)
-                buffer.copyInto(all, carry.size, 0, read)
+                val totalLen = carryLen + read
 
-                if (all.size > MAX_LINE_BYTES) {
-                    // 极端单行文本：按编码字符边界安全切分，避免截断 UTF-16 双字节或 UTF-8 多字节序列
-                    val safeCut = safeEmergencyCut(all, encoding)
+                if (totalLen > MAX_LINE_BYTES) {
+                    // 极端单行文本：按编码字符边界安全切分，避免截断 UTF-16、UTF-8 或 GBK/GB18030 多字节序列
+                    val safeCut = safeEmergencyCut(work, totalLen, encoding)
                     if (safeCut <= 0) {
-                        carry = all
+                        carryLen = totalLen
                         continue
                     }
-                    val text = String(all, 0, safeCut, charset)
-                    consume(text, all, safeCut, byteBase, charBase)
+                    val text = String(work, 0, safeCut, charset)
+                    consume(text, work, safeCut, byteBase, charBase)
                     charBase += text.length
                     byteBase += safeCut.toLong()
-                    carry = if (safeCut < all.size) all.copyOfRange(safeCut, all.size) else ByteArray(0)
+                    val rem = totalLen - safeCut
+                    if (rem > 0) {
+                        work.copyInto(work, destinationOffset = 0, startIndex = safeCut, endIndex = totalLen)
+                    }
+                    carryLen = rem
                     continue
                 }
 
-                val cut = findCut(all, encoding)
+                val cut = findCut(work, totalLen, encoding)
                 if (cut <= 0) {
-                    carry = all
+                    carryLen = totalLen
                     continue
                 }
-                val text = String(all, 0, cut, charset)
-                consume(text, all, cut, byteBase, charBase)
+                val text = String(work, 0, cut, charset)
+                consume(text, work, cut, byteBase, charBase)
                 charBase += text.length
                 byteBase += cut.toLong()
-                carry = all.copyOfRange(cut, all.size)
+                val rem = totalLen - cut
+                if (rem > 0) {
+                    work.copyInto(work, destinationOffset = 0, startIndex = cut, endIndex = totalLen)
+                }
+                carryLen = rem
             }
-            if (carry.isNotEmpty()) {
-                val text = String(carry, charset)
-                consume(text, carry, carry.size, byteBase, charBase)
-                byteBase += carry.size
+            if (carryLen > 0) {
+                val text = String(work, 0, carryLen, charset)
+                consume(text, work, carryLen, byteBase, charBase)
+                byteBase += carryLen
             }
         } finally {
             runCatching { input.close() }
@@ -352,9 +443,9 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         return byteBase
     }
 
-    private fun safeEmergencyCut(bytes: ByteArray, encoding: TextEncoding): Int = when (encoding) {
+    private fun safeEmergencyCut(bytes: ByteArray, length: Int, encoding: TextEncoding): Int = when (encoding) {
         TextEncoding.UTF16LE -> {
-            var cut = bytes.size and 1.inv()
+            var cut = length and 1.inv()
             if (cut >= 2) {
                 val codeUnit = ((bytes[cut - 1].toInt() and 0xFF) shl 8) or (bytes[cut - 2].toInt() and 0xFF)
                 if (codeUnit in 0xD800..0xDBFF) cut -= 2
@@ -363,7 +454,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         }
 
         TextEncoding.UTF16BE -> {
-            var cut = bytes.size and 1.inv()
+            var cut = length and 1.inv()
             if (cut >= 2) {
                 val codeUnit = ((bytes[cut - 2].toInt() and 0xFF) shl 8) or (bytes[cut - 1].toInt() and 0xFF)
                 if (codeUnit in 0xD800..0xDBFF) cut -= 2
@@ -372,7 +463,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         }
 
         TextEncoding.UTF8, TextEncoding.UTF8_BOM -> {
-            var cut = bytes.size
+            var cut = length
             // 若尾部是不完整的 UTF-8 多字节序列，回退到该序列起始字节之前
             var cont = 0
             while (cut > 0 && cont < 3 && (bytes[cut - 1].toInt() and 0xC0) == 0x80) {
@@ -391,20 +482,69 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
                 if (cont + 1 < expectedLen) {
                     cut--
                 } else {
-                    cut = bytes.size
+                    cut = length
                 }
             }
             cut
         }
 
-        else -> bytes.size
+        TextEncoding.GBK, TextEncoding.GB18030 -> safeGbCut(bytes, length, isGb18030 = encoding == TextEncoding.GB18030)
     }
 
-    private fun findCut(bytes: ByteArray, encoding: TextEncoding): Int = when (encoding) {
+    /**
+     * GBK / GB18030 安全切分点：
+     * - 0x00..0x2F、0x3A..0x3F、0x7F 绝不会作为 GBK 双字节或 GB18030 四字节的后续字节，其后必为字符边界；
+     * - 若整段无此类同步字节，则缓冲区起点 `0` 本身必为上一轮切分留下的字符边界；
+     * - 从最近同步点正向扫描至 `length`，若末尾存在未闭合的 2 字节或 4 字节序列则回退到该序列首字节。
+     */
+    private fun safeGbCut(bytes: ByteArray, length: Int, isGb18030: Boolean): Int {
+        var sync = 0
+        for (i in (length - 1) downTo 0) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b <= 0x2F || b in 0x3A..0x3F || b == 0x7F) {
+                sync = i + 1
+                break
+            }
+        }
+        var pos = sync
+        while (pos < length) {
+            val b1 = bytes[pos].toInt() and 0xFF
+            if (b1 < 0x80) {
+                pos += 1
+                continue
+            }
+            if (b1 in 0x81..0xFE) {
+                if (pos + 1 >= length) return pos
+                val b2 = bytes[pos + 1].toInt() and 0xFF
+                if (b2 in 0x40..0x7E || b2 in 0x80..0xFE) {
+                    pos += 2
+                    continue
+                }
+                if (isGb18030 && b2 in 0x30..0x39) {
+                    if (pos + 2 >= length) return pos
+                    val b3 = bytes[pos + 2].toInt() and 0xFF
+                    if (b3 !in 0x81..0xFE) {
+                        pos += 1
+                        continue
+                    }
+                    if (pos + 3 >= length) return pos
+                    val b4 = bytes[pos + 3].toInt() and 0xFF
+                    if (b4 in 0x30..0x39) {
+                        pos += 4
+                        continue
+                    }
+                }
+            }
+            pos += 1
+        }
+        return length
+    }
+
+    private fun findCut(bytes: ByteArray, length: Int, encoding: TextEncoding): Int = when (encoding) {
         TextEncoding.UTF16LE -> {
             var cut = -1
             var i = 0
-            while (i + 1 < bytes.size) {
+            while (i + 1 < length) {
                 if (bytes[i] == 0x0A.toByte() && bytes[i + 1] == 0x00.toByte()) cut = i + 2
                 i += 2
             }
@@ -414,7 +554,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
         TextEncoding.UTF16BE -> {
             var cut = -1
             var i = 0
-            while (i + 1 < bytes.size) {
+            while (i + 1 < length) {
                 if (bytes[i] == 0x00.toByte() && bytes[i + 1] == 0x0A.toByte()) cut = i + 2
                 i += 2
             }
@@ -423,7 +563,7 @@ class ChapterScanner(private val rules: List<ChapterRule> = ChapterRules.DEFAULT
 
         else -> {
             var cut = -1
-            for (i in bytes.indices.reversed()) {
+            for (i in (length - 1) downTo 0) {
                 if (bytes[i] == 0x0A.toByte()) {
                     cut = i + 1
                     break

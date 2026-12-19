@@ -74,10 +74,18 @@ data class MemoryOccurrenceEntity(
     val createdAt: Long,
 )
 
+data class MemoryKindCounts(
+    val annotations: Int,
+    val clues: Int,
+)
+
 @Dao
 interface ReadingMemoryDao {
     @Query("SELECT * FROM read_range WHERE bookId = :bookId AND round = :round")
     suspend fun ranges(bookId: String, round: Int): List<ReadRangeEntity>
+
+    @Query("SELECT * FROM read_range WHERE bookId = :bookId AND round = :round AND chapterKey = :chapterKey")
+    suspend fun rangesForChapter(bookId: String, round: Int, chapterKey: String): List<ReadRangeEntity>
 
     @Query("""SELECT * FROM read_range WHERE bookId = :bookId AND round = :round AND chapterKey = :key
         AND fingerprint = :fingerprint AND manual = :manual AND start <= :end AND endExclusive >= :start""")
@@ -104,6 +112,14 @@ interface ReadingMemoryDao {
 
     @Query("SELECT * FROM reading_memory ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<ReadingMemoryEntity>>
+
+    @Query(
+        """SELECT
+            COALESCE(SUM(CASE WHEN kind = 'note' THEN 1 ELSE 0 END), 0) AS annotations,
+            COALESCE(SUM(CASE WHEN kind = 'clue' THEN 1 ELSE 0 END), 0) AS clues
+        FROM reading_memory""",
+    )
+    fun observeKindCounts(): Flow<MemoryKindCounts>
 
     @Query("SELECT * FROM reading_memory WHERE bookId = :bookId AND round = :round ORDER BY updatedAt DESC")
     suspend fun records(bookId: String, round: Int): List<ReadingMemoryEntity>

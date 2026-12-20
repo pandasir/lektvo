@@ -5,6 +5,9 @@
 <p><strong>本地优先、纸感排版的 Android 长篇小说阅读器</strong></p>
 
 <p>
+  <a href="https://lektvo.pages.dev/">
+    <img src="https://img.shields.io/badge/Website-lektvo.pages.dev-B85442?style=flat-square" alt="Website" />
+  </a>
   <a href="https://github.com/pandasir/lektvo/releases/latest">
     <img src="https://img.shields.io/github/v/release/pandasir/lektvo?style=flat-square&label=Release&color=30594B" alt="Latest Release" />
   </a>
@@ -17,6 +20,7 @@
 </p>
 
 <p>
+  <a href="https://lektvo.pages.dev/">官网</a> ·
   <a href="#功能特性">功能特性</a> ·
   <a href="#快速安装">快速安装</a> ·
   <a href="#隐私与联网说明">隐私与联网</a> ·

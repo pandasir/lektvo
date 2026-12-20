@@ -1,0 +1,857 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lektvo — 纸感排版长篇阅读器</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='22' fill='%2330594B'/%3E%3Cpath fill='%23F7F4EC' d='M39,26 H69 A5,5 0 0 1 74,31 V73 A5,5 0 0 1 69,78 H39 A5,5 0 0 1 34,73 V31 A5,5 0 0 1 39,26 Z'/%3E%3Cpath fill='%23C9936B' d='M68.5,24 H71.5 A2.5,2.5 0 0 1 74,26.5 V84 L70,78.5 L66,84 V26.5 A2.5,2.5 0 0 1 68.5,24 Z'/%3E%3C/svg%3E" />
+  <meta name="description" content="本地优先、纸感排版的 Android 长篇小说阅读器。专注百 MB 级中文 TXT 舒适排版、防剧透阅读记忆、连载养书计划、Legado 书源兼容与默认关闭的可选 AI 书童。" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+  <!-- 顶部导航 -->
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="Lektvo 首页">
+        <span class="brand-icon" aria-hidden="true">
+          <!-- 取自 app/src/main/res/drawable/ic_launcher_*.xml -->
+          <svg viewBox="0 0 108 108" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="lektvo-bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#3A5F4E" />
+                <stop offset="1" stop-color="#22402F" />
+              </linearGradient>
+            </defs>
+            <rect width="108" height="108" fill="url(#lektvo-bg)" />
+            <path fill="#F7F4EC" d="M39,26 H69 A5,5 0 0 1 74,31 V73 A5,5 0 0 1 69,78 H39 A5,5 0 0 1 34,73 V31 A5,5 0 0 1 39,26 Z" />
+            <path fill="#DCE7DC" d="M34,31 A5,5 0 0 1 39,26 H41.5 V78 H39 A5,5 0 0 1 34,73 Z" />
+            <path fill="#6E8F7C" d="M42,36 H62 A2.5,2.5 0 0 1 62,41 H42 A2.5,2.5 0 0 1 42,36 Z" />
+            <path fill="#6E8F7C" d="M42,45 H54 A2.5,2.5 0 0 1 54,50 H42 A2.5,2.5 0 0 1 42,45 Z" />
+            <path fill="#6E8F7C" d="M42,54 H62 A2.5,2.5 0 0 1 62,59 H42 A2.5,2.5 0 0 1 42,54 Z" />
+            <path fill="#6E8F7C" d="M42,63 H48 A2.5,2.5 0 0 1 48,68 H42 A2.5,2.5 0 0 1 42,63 Z" />
+            <path fill="#C9936B" d="M68.5,24 H71.5 A2.5,2.5 0 0 1 74,26.5 V84 L70,78.5 L66,84 V26.5 A2.5,2.5 0 0 1 68.5,24 Z" />
+          </svg>
+        </span>
+        <span>Lektvo</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">核心特性</a>
+        <a href="#reader-studio">排版工坊</a>
+        <a href="#memory">阅读记忆</a>
+        <a href="#keepsake">藏书印与书笺</a>
+        <a href="#privacy">隐私与 AI</a>
+        <a href="#install">安装</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="theme-btn" id="theme-toggle" type="button" aria-label="切换宣纸日景或松墨夜景">
+          <svg id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <span id="theme-label">松墨夜景</span>
+        </button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/pandasir/lektvo/releases/latest" target="_blank" rel="noopener">
+          下载 APK
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero 宣纸山水 -->
+    <section class="hero">
+      <div class="hero-backdrop" aria-hidden="true">
+        <img class="scene-day" src="./assets/paper_day_wide.webp" alt="" />
+        <img class="scene-night" src="./assets/paper_night_wide.webp" alt="" />
+      </div>
+
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="seal-pill">v0.1.0</span>
+            <span>Android 8.0+ · 本地优先 · 默认离线</span>
+          </div>
+          <h1>本地优先、纸感排版的<br />Android 长篇小说阅读器</h1>
+          <p class="hero-lead">
+            专注百 MB 级中文 TXT 的舒适排版与长篇阅读记忆（拾遗、前情回顾、阅历与藏书印）。导入第三方 Legado 书源或订阅源后，可按需联网搜书、缓存与追更；内置连载养书计划，并提供默认关闭、严守已读边界的可选 AI 书童。
+          </p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="https://github.com/pandasir/lektvo/releases/latest" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              下载已签名 APK
+            </a>
+            <a class="btn btn-ghost" href="#reader-studio">
+              体验纸感排版
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/pandasir/lektvo" target="_blank" rel="noopener">
+              查看源码
+            </a>
+          </div>
+          <div class="hero-facts">
+            <span><i></i>不内置任何书源或订阅源</span>
+            <span><i></i>不收集、不上传阅读数据</span>
+            <span><i></i>allowBackup=&quot;false&quot; 禁自动云备份</span>
+          </div>
+        </div>
+
+        <div class="hero-shelf-stage">
+          <div>
+            <div class="hero-book-stack" aria-label="内置水墨默认封面示例">
+              <div class="book-tile">
+                <img src="./assets/cover_mist.webp" alt="烟雨默认水墨封面" />
+                <span class="book-title-slip slip-paper">豆棚閒話</span>
+                <span class="seal-stamp">读毕</span>
+              </div>
+              <div class="book-tile">
+                <img src="./assets/cover_river.webp" alt="江山默认水墨封面" />
+                <span class="book-title-slip slip-ink">三國志演義</span>
+                <span class="seal-stamp">重温</span>
+              </div>
+              <div class="book-tile">
+                <img src="./assets/cover_night.webp" alt="月夜默认水墨封面" />
+                <span class="book-title-slip slip-ink">西遊記</span>
+                <span class="seal-stamp">珍藏</span>
+              </div>
+            </div>
+            <p class="hero-shelf-caption">应用内置 7 套「东方纸韵」水墨默认封面与朱砂藏书印</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 六大核心模块 -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">核心模块</span>
+          <h2 class="section-title">为真正读完一本长篇而设计</h2>
+          <p class="section-desc">
+            从大体积 TXT 的编码识别与流式分章，到数月重拾时的前情回顾与读毕后的宣纸书笺，每一处细节都围绕「安安静静读完一本书」展开。
+          </p>
+        </div>
+
+        <div class="pillars-grid reveal">
+          <article class="pillar-item">
+            <div class="pillar-num">壹 · LOCAL TXT</div>
+            <h3>本地 TXT 与流式分章</h3>
+            <p>通过系统文件选择器复制到内部存储并自动去重，不改动原文件；自动识别 UTF-8 / GBK / GB18030 / UTF-16，按需流式读取大文件并支持自定义正则重扫。</p>
+          </article>
+          <article class="pillar-item">
+            <div class="pillar-num">贰 · TYPOGRAPHY</div>
+            <h3>纸感排版与 4 种翻页</h3>
+            <p>宣纸日景与松墨夜景外观，内置思源宋体（可选黑体），6 套阅读配色、3 档排版预设，覆盖 / 滑动 / 跨章无缝连续滚动 / 无动画 4 种翻页模式。</p>
+          </article>
+          <article class="pillar-item">
+            <div class="pillar-num">叁 · LEGADO</div>
+            <h3>书源与订阅生态兼容</h3>
+            <p>兼容不含 JS 脚本的 Legado 书源与订阅源，支持 <code>legado://</code> 一键导入、免加书架试读、整本批量缓存与目录更新自动续接；订阅文章独立记录。</p>
+          </article>
+          <article class="pillar-item">
+            <div class="pillar-num">肆 · MEMORY</div>
+            <h3>防剧透记忆与拾遗册</h3>
+            <p>过滤跳章与快速翻动，只记录真正读过的范围。选中词回溯出场，添加「留意 / 眉批」，再遇触发「重逢」提示，断网也可离线前情回顾。</p>
+          </article>
+          <article class="pillar-item">
+            <div class="pillar-num">伍 · NURTURE</div>
+            <h3>连载养书计划</h3>
+            <p>支持攒章、目标日期、字数、预计时长、卷末或完结 6 类养书目标，记录真实新增章节并估算更新趋势，达标后发送系统通知提醒。</p>
+          </article>
+          <article class="pillar-item">
+            <div class="pillar-num">陆 · KEEPSAKE</div>
+            <h3>阅历、藏书印与书笺</h3>
+            <p>多轮重读独立记录时间轴，封面展示一枚朱砂藏书印（读毕 / 重温 / 三阅 / 珍藏 / 追更，支持隐藏），完本可生成并导出宣纸质感 PNG 纪念图。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 交互式纸感排版工坊 -->
+    <section class="section section-alt" id="reader-studio">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">交互体验</span>
+          <h2 class="section-title">纸感排版工坊</h2>
+          <p class="section-desc">
+            以下配色、预设数值与字体逻辑均直接取自应用源码（<code>ReaderPalette.kt</code> / <code>ReaderSettings.kt</code>）。点击主题、预设或正文中带虚线的线索试试看。
+          </p>
+        </div>
+
+        <div class="studio-layout reveal">
+          <div class="phone-frame">
+            <div class="phone-screen" id="reader-screen">
+              <div class="reader-header">
+                <span>第三回 · 风雪夜归人</span>
+                <span id="reader-mode-tag">羊皮纸 · 覆盖</span>
+              </div>
+
+              <div class="reader-body" id="reader-body">
+                <h3 class="reader-chapter-title">第三回 风雪夜归人</h3>
+                <p>暮色压低了青瓦，檐角的冰棱悬在灯笼昏黄的光晕里。林舟推开半掩的木门，肩头抖落一阵细碎的雪粉，掌心却仍紧紧攥着那枚<span class="reader-clue" id="clue-trigger" role="button" tabindex="0" title="点击预览「重逢」提示">青铜旧印</span>。</p>
+                <p>案上的茶早凉透了，只有炉膛深处偶尔爆出一声轻响。他坐下时，才发觉袖口沾着几星极淡的松烟墨迹——像极了去年秋夜，在渡口旧书肆里见过的那一页残笺。</p>
+                <p>窗外北风卷着枯竹沙沙作响。这一趟山路走了整整七日，沿途各驿都闭口不提旧案，偏偏在最末一家野店，掌柜添水时压低了嗓音，问他可曾见过一块缺了西南角的印章。</p>
+                <p>林舟没有立刻答话，只借着火光把那方小印缓缓翻转过来。</p>
+              </div>
+
+              <div class="reunion-toast" id="reunion-toast" role="status" aria-live="polite">
+                <div class="reunion-toast-head">
+                  <span>重逢 · 留意线索再次出现</span>
+                  <button type="button" id="close-reunion" aria-label="关闭提示">×</button>
+                </div>
+                <div>你在 <strong>第一回</strong> 曾留意「青铜旧印」（猜想：或许与渡口残笺同出一人之手）。点击可回看当时段落或归档至拾遗册。</div>
+              </div>
+
+              <div class="reader-footer">
+                <span>21:14 · 电量 82%</span>
+                <span>12 / 48 页 · 25%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-controls">
+            <div>
+              <div class="control-group-label">
+                <span>6 套阅读配色主题</span>
+                <span>独立于应用外观</span>
+              </div>
+              <div class="theme-swatches">
+                <button class="swatch-btn" type="button" data-reader-theme="PAPER" aria-pressed="true">
+                  <span class="swatch-dot" style="background:#F7F2E7"></span>羊皮纸
+                </button>
+                <button class="swatch-btn" type="button" data-reader-theme="WHITE" aria-pressed="false">
+                  <span class="swatch-dot" style="background:#FFFFFF"></span>纯白
+                </button>
+                <button class="swatch-btn" type="button" data-reader-theme="GREEN" aria-pressed="false">
+                  <span class="swatch-dot" style="background:#CCE8CF"></span>护眼
+                </button>
+                <button class="swatch-btn" type="button" data-reader-theme="WARM_GRAY" aria-pressed="false">
+                  <span class="swatch-dot" style="background:#E7E3DC"></span>暖灰
+                </button>
+                <button class="swatch-btn" type="button" data-reader-theme="NIGHT" aria-pressed="false">
+                  <span class="swatch-dot" style="background:#141715"></span>松墨
+                </button>
+                <button class="swatch-btn" type="button" data-reader-theme="BLACK" aria-pressed="false">
+                  <span class="swatch-dot" style="background:#000000"></span>纯黑
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="control-group-label">
+                <span>排版预设与字体</span>
+                <span>调整后自动保持阅读位置</span>
+              </div>
+              <div class="pill-row">
+                <button class="chip-btn" type="button" data-reader-preset="COMPACT" aria-pressed="false">紧凑</button>
+                <button class="chip-btn" type="button" data-reader-preset="COMFORT" aria-pressed="true">舒适</button>
+                <button class="chip-btn" type="button" data-reader-preset="RELAXED" aria-pressed="false">宽松</button>
+                <span style="width:1px; background:var(--outline-variant); margin:4px 4px;"></span>
+                <button class="chip-btn" type="button" data-reader-font="SONG" aria-pressed="true">思源宋体</button>
+                <button class="chip-btn" type="button" data-reader-font="SANS" aria-pressed="false">系统黑体</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="control-group-label">
+                <span>4 种翻页模式</span>
+                <span>支持点击分区与音量键翻页</span>
+              </div>
+              <div class="pill-row">
+                <button class="chip-btn" type="button" data-reader-flip="覆盖" aria-pressed="true">覆盖</button>
+                <button class="chip-btn" type="button" data-reader-flip="滑动" aria-pressed="false">滑动</button>
+                <button class="chip-btn" type="button" data-reader-flip="上下滚动" aria-pressed="false">跨章无缝滚动</button>
+                <button class="chip-btn" type="button" data-reader-flip="无动画" aria-pressed="false">无动画</button>
+              </div>
+            </div>
+
+            <div class="sliders-grid">
+              <div class="slider-box">
+                <label for="ctrl-size">字号 <strong id="val-size">19 sp</strong></label>
+                <input id="ctrl-size" type="range" min="14" max="28" step="1" value="19" />
+              </div>
+              <div class="slider-box">
+                <label for="ctrl-leading">行距 <strong id="val-leading">1.6×</strong></label>
+                <input id="ctrl-leading" type="range" min="1.3" max="2.1" step="0.1" value="1.6" />
+              </div>
+              <div class="slider-box">
+                <label for="ctrl-indent">首行缩进 <strong id="val-indent">2 字</strong></label>
+                <input id="ctrl-indent" type="range" min="0" max="4" step="1" value="2" />
+              </div>
+            </div>
+
+            <div class="studio-note">
+              小提示：试着点击左侧预览正文中的虚线词「<strong>青铜旧印</strong>」，即可体验 Lektvo 在长篇阅读中再次遇到旧线索时的<strong>「重逢」</strong>提醒。书内实际使用 Adobe Source Han Serif（思源宋体）并支持页眉页脚开关与全高目录抽屉。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 长篇阅读记忆与拾遗 -->
+    <section class="section" id="memory">
+      <div class="container">
+        <div class="split-showcase reveal">
+          <div>
+            <span class="section-kicker">阅读记忆</span>
+            <h2 class="section-title">动辄百万字，也不怕忘了前情与伏笔</h2>
+            <p class="section-desc" style="margin-bottom:32px;">
+              Lektvo 把防剧透作为底线。所有的回溯、线索提醒与离线前情回顾，都严格限制在你真正读过的正文范围内。
+            </p>
+            <div class="memory-steps">
+              <div class="memory-step">
+                <h3>1. 真实已读范围记录</h3>
+                <p>自动记录有效阅读时长与已读正文区间，过滤跳章与快速翻动，从源头杜绝剧透。</p>
+              </div>
+              <div class="memory-step">
+                <h3>2. 留意 · 眉批 · 重逢 · 拾遗册</h3>
+                <p>选中人名、物品或关键词即可在已读范围回溯出场；添加「留意」关联别名、写下猜想并设置提醒间隔，再遇时触发「重逢」，揭晓后归档至单书或全局拾遗册。</p>
+              </div>
+              <div class="memory-step">
+                <h3>3. 纯离线前情回顾</h3>
+                <p>间隔数周或数月重拾长篇，断网也能查看上次阅读片段、近期章节与未解线索，支持临时回看原文或一键续读。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-tabs" role="tablist" aria-label="阅读记忆功能预览">
+              <button class="panel-tab" type="button" role="tab" data-memory-tab="clue" aria-selected="true">留意与眉批</button>
+              <button class="panel-tab" type="button" role="tab" data-memory-tab="reunion" aria-selected="false">重逢与拾遗</button>
+              <button class="panel-tab" type="button" role="tab" data-memory-tab="recap" aria-selected="false">离线前情回顾</button>
+            </div>
+            <div class="panel-body">
+              <div class="tab-pane active" data-memory-pane="clue">
+                <div class="clue-card-row">
+                  <strong class="serif" style="font-size:18px;">青铜旧印</strong>
+                  <span class="badge-clay">未解线索</span>
+                </div>
+                <div class="meta-line" style="margin-top:0;">
+                  <span>别名：缺角印、方印</span>
+                  <span>初见：第一回</span>
+                  <span>已回溯：2 处出场</span>
+                </div>
+                <div class="quote-block">
+                  「案头压着半页残笺，落款处只余一枚缺了西南角的淡红印痕。」
+                </div>
+                <p style="font-size:13.5px; color:var(--ink-muted); margin:0;">
+                  <strong style="color:var(--ink);">我的猜想：</strong>渡口书肆掌柜似乎认得此印，后面重逢时留意他是否知道旧案来历。
+                </p>
+              </div>
+
+              <div class="tab-pane" data-memory-pane="reunion">
+                <div class="clue-card-row">
+                  <strong class="serif" style="font-size:18px;">渡口重逢 · 第十八回</strong>
+                  <span class="badge-sage">可归档至拾遗册</span>
+                </div>
+                <p style="font-size:14px; color:var(--ink-muted); margin:8px 0 0;">
+                  你在相隔 17 章后再次读到与「青铜旧印」关联的别名「缺角印」。系统仅引用第 1—18 回已读内容，不涉及后文。
+                </p>
+                <div class="quote-block">
+                  「掌柜从柜底取出半枚铜拓，轻轻合在缺角处，严丝合缝。」
+                </div>
+                <div class="meta-line">
+                  <span>记录状态：伏笔揭晓</span>
+                  <span>归档位置：单书 &amp; 全局拾遗册</span>
+                </div>
+              </div>
+
+              <div class="tab-pane" data-memory-pane="recap">
+                <div class="clue-card-row">
+                  <strong class="serif" style="font-size:18px;">距上次阅读已 14 天</strong>
+                  <span class="badge-sage">纯本地生成</span>
+                </div>
+                <p style="font-size:13.5px; color:var(--ink-muted); margin:6px 0 12px;">
+                  停留在：<strong>第三回 风雪夜归人</strong>（进度 25%）
+                </p>
+                <div class="quote-block">
+                  「林舟没有立刻答话，只借着火光把那方小印缓缓翻转过来。」
+                </div>
+                <div class="meta-line">
+                  <span>近期章节：3 章</span>
+                  <span>未解线索：2 条</span>
+                  <span>支持：临时回看 / 一键续读</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 连载养书计划 & Legado 书源 -->
+    <section class="section section-alt" id="nurture-source">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">追更与生态</span>
+          <h2 class="section-title">连载养书计划与 Legado 生态兼容</h2>
+          <p class="section-desc">
+            既有把书养肥再痛快读完的克制，也有按需导入第三方源的灵活自由。
+          </p>
+        </div>
+
+        <div class="dual-grid reveal">
+          <div class="feature-panel">
+            <div>
+              <span class="badge-sage" style="margin-bottom:14px; display:inline-block;">连载养书</span>
+              <h3>把心爱的连载「养肥」再看</h3>
+              <p>
+                为追更的网络书设定个性化养书目标，后台按真实新增章节统计更新趋势；随时可以调整目标、提前开看或开启新一轮，达标后通过系统通知轻柔提醒。
+              </p>
+              <div class="target-tags">
+                <span class="target-tag">章节数</span>
+                <span class="target-tag">目标日期</span>
+                <span class="target-tag">字数</span>
+                <span class="target-tag">阅读时长</span>
+                <span class="target-tag">本卷结束</span>
+                <span class="target-tag">全书完结</span>
+              </div>
+            </div>
+
+            <div class="nurture-meter">
+              <div class="meter-top">
+                <strong>目标：攒满 50 章</strong>
+                <span style="color:var(--accent); font-weight:600;">已攒 36 / 50 章</span>
+              </div>
+              <div class="meter-bar" role="progressbar" aria-valuenow="72" aria-valuemin="0" aria-valuemax="100" aria-label="养书进度示例">
+                <div class="meter-fill"></div>
+              </div>
+              <div class="meta-line" style="margin-top:0;">
+                <span>起始章节：第 214 章</span>
+                <span>趋势估计：约 6 天后达标</span>
+                <span>支持：定时后台检查</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-panel">
+            <div>
+              <span class="badge-clay" style="margin-bottom:14px; display:inline-block;">按需联网</span>
+              <h3>兼容不含 JS 的 Legado 书源与订阅源</h3>
+              <p>
+                应用不内置任何书源或订阅源，也不会代理任何站点请求；仅在你主动导入后直接请求目标站点。
+              </p>
+              <ul class="mini-list">
+                <li><strong>多种导入方式：</strong>支持 <code>legado://</code> 链接一键导入、粘贴 JSON、订阅 URL 或本地文件，按地址自动去重。</li>
+                <li><strong>覆盖常见规则：</strong>支持 CSS 选择器、浅层 JSONPath（<code>$.a.b[0].c</code>）与正则替换；含 JS 脚本的源会在导入时识别并标记。</li>
+                <li><strong>阅读友好体验：</strong>搜索结果免加书架直接试读，读过的章节自动本地缓存，支持整本批量缓存与目录更新自动续接。</li>
+                <li><strong>独立订阅阅读：</strong>RSS / 订阅源支持分类浏览与文章阅读，与小说阅读进度互不干扰。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 七套水墨封面、藏书印与完本书笺 -->
+    <section class="section" id="keepsake">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">阅历与书笺</span>
+          <h2 class="section-title">七套水墨封套、朱砂藏书印与完本书笺</h2>
+          <p class="section-desc">
+            每本无封面的书都会按标题稳定分配一套「东方纸韵」水墨封套（江山、月夜、竹影、烟雨、浪纹、牡丹、云峰）；读毕后可留存宣纸质感完本书笺并导出 PNG 纪念图。
+          </p>
+        </div>
+
+        <div class="jackets-strip reveal" aria-label="7 套内置水墨默认封面">
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_river.webp" alt="江山封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">江山</span>
+          </div>
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_night.webp" alt="月夜封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">月夜</span>
+          </div>
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_bamboo.webp" alt="竹影封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">竹影</span>
+          </div>
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_mist.webp" alt="烟雨封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">烟雨</span>
+          </div>
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_wave.webp" alt="浪纹封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">浪纹</span>
+          </div>
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_peony.webp" alt="牡丹封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">牡丹</span>
+          </div>
+          <div class="jacket-card">
+            <div class="jacket-thumb">
+              <img src="./assets/cover_summit.webp" alt="云峰封面" />
+              <span class="seal-stamp js-cover-seal">读毕</span>
+            </div>
+            <span class="jacket-label">云峰</span>
+          </div>
+        </div>
+
+        <div class="keepsake-showcase reveal">
+          <div class="keepsake-card" aria-label="完本书笺预览">
+            <div class="keepsake-head">
+              <div>
+                <h4>三國志演義</h4>
+                <div class="keepsake-author">罗贯中 · 第 2 轮重温</div>
+              </div>
+              <div class="keepsake-seal" id="keepsake-seal">读毕</div>
+            </div>
+            <div class="keepsake-stats">
+              <div>
+                <div class="keepsake-stat-label">初见</div>
+                <div class="keepsake-stat-val">2026.08.12</div>
+              </div>
+              <div>
+                <div class="keepsake-stat-label">读毕</div>
+                <div class="keepsake-stat-val">2026.10.03</div>
+              </div>
+              <div>
+                <div class="keepsake-stat-label">相伴</div>
+                <div class="keepsake-stat-val">53天</div>
+              </div>
+              <div>
+                <div class="keepsake-stat-label">有效时长</div>
+                <div class="keepsake-stat-val">28小时16分</div>
+              </div>
+              <div>
+                <div class="keepsake-stat-label">已读章节</div>
+                <div class="keepsake-stat-val">120章</div>
+              </div>
+              <div>
+                <div class="keepsake-stat-label">眉批 / 留意</div>
+                <div class="keepsake-stat-val">14条 / 6条</div>
+              </div>
+            </div>
+            <p class="keepsake-reflection" id="keepsake-reflection">
+              “重温一遍，才觉前六十回风起云涌里藏着那么多细碎伏笔。睡前读两回，像在灯下翻阅一册旧抄本。”
+            </p>
+          </div>
+
+          <div class="keepsake-controls">
+            <div>
+              <div class="control-group-label">
+                <span>预览藏书印</span>
+                <span>每本封面仅展示一枚</span>
+              </div>
+              <div class="pill-row">
+                <button class="chip-btn" type="button" data-seal-choice="读毕" aria-pressed="true">读毕（自动）</button>
+                <button class="chip-btn" type="button" data-seal-choice="重温" aria-pressed="false">重温（二轮）</button>
+                <button class="chip-btn" type="button" data-seal-choice="三阅" aria-pressed="false">三阅（三轮+）</button>
+                <button class="chip-btn" type="button" data-seal-choice="珍藏" aria-pressed="false">珍藏（手动）</button>
+                <button class="chip-btn" type="button" data-seal-choice="追更" aria-pressed="false">追更（手动）</button>
+                <button class="chip-btn" type="button" data-seal-choice="NONE" aria-pressed="false">隐藏</button>
+              </div>
+              <label style="display:inline-flex; align-items:center; gap:8px; margin-top:14px; font-size:13.5px; color:var(--ink-muted); cursor:pointer;">
+                <input type="checkbox" id="hide-reflection" style="accent-color:var(--accent);" />
+                导出书笺时隐藏读后感
+              </label>
+            </div>
+
+            <div class="studio-note">
+              <div style="font-weight:600; color:var(--ink); margin-bottom:10px;">阅历时间轴（示例）</div>
+              <div class="timeline-list">
+                <div class="timeline-row">
+                  <span class="timeline-date">2026.10.03</span>
+                  <div class="timeline-ev"><strong>读毕</strong><span>《三國志演義》第 2 轮 · 生成书笺</span></div>
+                </div>
+                <div class="timeline-row">
+                  <span class="timeline-date">2026.09.11</span>
+                  <div class="timeline-ev"><strong>久别续读</strong><span>离线前情回顾后继续阅读</span></div>
+                </div>
+                <div class="timeline-row">
+                  <span class="timeline-date">2026.08.28</span>
+                  <div class="timeline-ev"><strong>重逢</strong><span>留意线索再次出现，归档至拾遗册</span></div>
+                </div>
+                <div class="timeline-row">
+                  <span class="timeline-date">2026.08.12</span>
+                  <div class="timeline-ev"><strong>初读</strong><span>开启新一轮阅读记录</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 实测性能与技术架构 -->
+    <section class="section section-alt" id="benchmarks">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">工程与实测</span>
+          <h2 class="section-title">不靠空口承诺，看仓库里的真实实测</h2>
+          <p class="section-desc">
+            以下数据均直接引自仓库 <code>docs/</code> 下的测试与真机记录，可运行对应单测或参考文档复现。
+          </p>
+        </div>
+
+        <div class="metrics-row reveal">
+          <div class="metric-block">
+            <div class="metric-val">10/10</div>
+            <div class="metric-label">公版编码识别命中</div>
+            <div class="metric-sub">《西遊記》《三國志演義》《豆棚閒話》UTF-8 / UTF-16LE / GBK / GB18030 全部 HIGH。</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-val">1.4 MB</div>
+            <div class="metric-label">20 MB 扫章堆残留</div>
+            <div class="metric-sub">13,276 章 UTF-8 样本流式扫描，文件体积翻 4 倍，retained 仍仅增加不到 1.5 MB。</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-val">19.6 ms</div>
+            <div class="metric-label">200 本书架首次 emit</div>
+            <div class="metric-sub">Honor PPG-AN00（Android 16）实测，Room <code>combine</code> 流在 200 本规模下不到 20 ms。</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-val">8 ms</div>
+            <div class="metric-label">单本导入平均耗时</div>
+            <div class="metric-sub">复制 + 编码识别 + 分章 + 入库，200 本批量写入共耗时 1,781 ms。</div>
+          </div>
+        </div>
+
+        <div class="arch-grid reveal">
+          <div class="arch-box">
+            <h3>三层代码结构</h3>
+            <div class="layer-list">
+              <div class="layer-row"><code>domain/</code>纯业务模型与核心算法：编码检测、流式分章、排版分页、阅读记忆、养书计算、书笺模型、书源与 AI 校验规则。</div>
+              <div class="layer-row"><code>data/</code>Room 数据库（Schema v9）、DataStore、TXT 导入、书源抓取缓存、养书定时任务、书笺导出与 AI 客户端。</div>
+              <div class="layer-row"><code>ui/</code>Compose 界面与 ViewModel：书架、阅读器、记忆拾遗、前情回顾、订阅阅读、完本书笺、书源管理与设置。</div>
+            </div>
+          </div>
+
+          <div class="arch-box">
+            <h3>技术栈</h3>
+            <table class="stack-table">
+              <tr><td>语言与 UI</td><td>Kotlin 2.1.0 · Jetpack Compose (BOM 2024.12.01) · Material 3 · Navigation Compose</td></tr>
+              <tr><td>持久化</td><td>Room 2.7.1（Schema v9，AutoMigration 1→9）· DataStore Preferences 1.1.1</td></tr>
+              <tr><td>网络与解析</td><td>OkHttp 4.12.0 · Jsoup 1.18.3 · kotlinx.serialization JSON 1.7.3</td></tr>
+              <tr><td>构建与测试</td><td>AGP 8.7.3 · KSP 2.1.0-1.0.29 · JUnit 4 · Robolectric · MockWebServer</td></tr>
+              <tr><td>系统兼容</td><td>Android 8.0+ (minSdk 26 / targetSdk 35) · JDK 21 构建</td></tr>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 隐私与可选 AI 书童 -->
+    <section class="section" id="privacy">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">隐私与透明</span>
+          <h2 class="section-title">默认纯本地离线，权限克制透明</h2>
+          <p class="section-desc">
+            应用在 <code>AndroidManifest.xml</code> 中设置 <code>android:allowBackup=&quot;false&quot;</code>，仅声明 <code>INTERNET</code>、<code>ACCESS_NETWORK_STATE</code> 与 <code>POST_NOTIFICATIONS</code> 三项权限。
+          </p>
+        </div>
+
+        <div class="privacy-table-wrap reveal">
+          <table class="privacy-table">
+            <thead>
+              <tr>
+                <th>使用场景</th>
+                <th>是否联网</th>
+                <th>行为说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>本地 TXT 阅读、排版、记忆、回顾、阅历与书笺</td>
+                <td><span class="badge-sage">否</span></td>
+                <td>全程在设备本地处理与存储</td>
+              </tr>
+              <tr>
+                <td>导入书源 / 订阅源、搜书、缓存与浏览文章</td>
+                <td>是（仅主动触发）</td>
+                <td>直接请求你导入的目标站点，不经过任何中转服务器</td>
+              </tr>
+              <tr>
+                <td>连载养书定时检查</td>
+                <td>是（仅开启后）</td>
+                <td>仅检查你设置了养书计划的网络书目录</td>
+              </tr>
+              <tr>
+                <td>AI 书童（设备端）</td>
+                <td><span class="badge-sage">否</span></td>
+                <td>仅在本机端侧处理</td>
+              </tr>
+              <tr>
+                <td>AI 书童（局域网 / OpenAI 兼容接口）</td>
+                <td>是（仅显式启用并确认后）</td>
+                <td>支持拉取并筛选远端模型列表；生成结果附原文出处标签，支持预览引用与跳转</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="ai-boundary-grid reveal">
+          <div class="boundary-box boundary-allow">
+            <h4>✓ 可选 AI 书童 · 仅允许发送</h4>
+            <ul>
+              <li>当前阅读轮次<strong>已经读过</strong>的正文片段</li>
+              <li>你在本次对话中主动输入的提问</li>
+              <li>仅在你显式开启功能并确认服务地址披露后发起</li>
+            </ul>
+          </div>
+          <div class="boundary-box boundary-deny">
+            <h4>✕ 可选 AI 书童 · 绝不发送</h4>
+            <ul>
+              <li>任何未读章节或当前半章的未读后文</li>
+              <li>你的私人眉批与留意猜想</li>
+              <li>完本书笺与读后感（且支持随时停用并清理本地生成记录）</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 安装与从源码构建 -->
+    <section class="section section-alt" id="install">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">快速开始</span>
+          <h2 class="section-title">下载安装包，或自行从源码构建</h2>
+          <p class="section-desc">
+            推送形如 <code>v*</code> 的标签时，GitHub Actions 会自动完成签名构建、<code>apksigner</code> 校验、SHA-256 与变更日志发布。
+          </p>
+        </div>
+
+        <div class="install-grid reveal">
+          <div class="install-card">
+            <span class="badge-sage" style="align-self:flex-start;">推荐 · 直接安装</span>
+            <h3>方式一：下载已签名 APK</h3>
+            <p>前往 GitHub Releases 下载最新 <code>lektvo-vX.Y.Z.apk</code> 与对应的 <code>.sha256</code> 文件，直接安装或先校验完整性：</p>
+            <div class="code-block">
+              <button class="copy-btn" type="button">复制</button>
+              <code>sha256sum -c lektvo-vX.Y.Z.apk.sha256
+# macOS 也可使用：
+shasum -a 256 -c lektvo-vX.Y.Z.apk.sha256</code>
+            </div>
+            <div style="margin-top:auto; padding-top:6px;">
+              <a class="btn btn-primary" href="https://github.com/pandasir/lektvo/releases/latest" target="_blank" rel="noopener">
+                前往 GitHub Releases
+              </a>
+            </div>
+          </div>
+
+          <div class="install-card">
+            <span class="badge-clay" style="align-self:flex-start;">开发者 · JDK 21 &amp; SDK 35</span>
+            <h3>方式二：从源码构建 lean 包</h3>
+            <p><code>lean</code> 包启用与正式包相同的 R8 优化与资源压缩，并使用 debug 签名以便直接覆盖调试包保留数据：</p>
+            <div class="code-block">
+              <button class="copy-btn" type="button">复制</button>
+              <code>git clone https://github.com/pandasir/lektvo.git
+cd lektvo
+printf "sdk.dir=/opt/homebrew/share/android-commandlinetools\n" &gt; local.properties
+./gradlew assembleLean
+adb install -r app/build/outputs/apk/lean/app-lean.apk</code>
+            </div>
+          </div>
+        </div>
+
+        <!-- 常见问题 -->
+        <div class="section-head center reveal" style="margin-top:68px; margin-bottom:28px;">
+          <span class="section-kicker">FAQ</span>
+          <h2 class="section-title">常见问题</h2>
+        </div>
+
+        <div class="faq-list reveal">
+          <details class="faq-item">
+            <summary>为什么应用允许明文 HTTP 请求？</summary>
+            <div class="faq-answer">用户自行导入的第三方书源中仍有相当一部分使用 <code>http://</code> 协议。<code>network_security_config.xml</code> 放开明文流量仅用于避免这些源无法访问；应用本身不内置任何域名，也不主动发起请求。</div>
+          </details>
+          <details class="faq-item">
+            <summary>支持所有 Legado 书源吗？</summary>
+            <div class="faq-answer">当前支持不含 JavaScript 脚本规则的 Legado 书源与订阅源，覆盖 CSS 选择器、浅层 JSON 路径（<code>$.a.b[0].c</code>）与正则替换等常见规则。包含 JS 脚本的书源在导入时会被识别并标记。</div>
+          </details>
+          <details class="faq-item">
+            <summary>AI 书童会不会剧透或上传我的批注？</summary>
+            <div class="faq-answer">不会。AI 书童默认关闭，必须显式启用并确认披露说明后才会请求；构造上下文时严格限制在当前阅读轮次的已读正文范围内，不会发送未读章节、半章未读后文、私人眉批、留意猜想或完本书笺。</div>
+          </details>
+          <details class="faq-item">
+            <summary>lean 包和 release 包有什么区别？</summary>
+            <div class="faq-answer">两者都启用了相同的 R8 混淆与资源压缩配置，体积极接近且性能一致；区别在于 <code>lean</code> 使用 debug 签名以便本地构建和覆盖调试包保留数据，<code>release</code> 使用正式发布密钥签名（GitHub Releases 提供的即是签名后的 Release 包）。</div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <a class="brand" href="#top">
+            <span class="brand-icon" aria-hidden="true">
+              <svg viewBox="0 0 108 108" xmlns="http://www.w3.org/2000/svg">
+                <rect width="108" height="108" fill="#30594B" />
+                <path fill="#F7F4EC" d="M39,26 H69 A5,5 0 0 1 74,31 V73 A5,5 0 0 1 69,78 H39 A5,5 0 0 1 34,73 V31 A5,5 0 0 1 39,26 Z" />
+                <path fill="#DCE7DC" d="M34,31 A5,5 0 0 1 39,26 H41.5 V78 H39 A5,5 0 0 1 34,73 Z" />
+                <path fill="#6E8F7C" d="M42,36 H62 A2.5,2.5 0 0 1 62,41 H42 A2.5,2.5 0 0 1 42,36 Z" />
+                <path fill="#6E8F7C" d="M42,45 H54 A2.5,2.5 0 0 1 54,50 H42 A2.5,2.5 0 0 1 42,45 Z" />
+                <path fill="#6E8F7C" d="M42,54 H62 A2.5,2.5 0 0 1 62,59 H42 A2.5,2.5 0 0 1 42,54 Z" />
+                <path fill="#6E8F7C" d="M42,63 H48 A2.5,2.5 0 0 1 48,68 H42 A2.5,2.5 0 0 1 42,63 Z" />
+                <path fill="#C9936B" d="M68.5,24 H71.5 A2.5,2.5 0 0 1 74,26.5 V84 L70,78.5 L66,84 V26.5 A2.5,2.5 0 0 1 68.5,24 Z" />
+              </svg>
+            </span>
+            <span>Lektvo</span>
+          </a>
+          <p>本地优先、纸感排版的 Android 长篇小说阅读器。不内置书源、不收集阅读数据，把时间还给阅读本身。</p>
+        </div>
+
+        <div class="footer-cols">
+          <div class="footer-col">
+            <h5>项目</h5>
+            <a href="https://github.com/pandasir/lektvo" target="_blank" rel="noopener">GitHub 仓库</a>
+            <a href="https://github.com/pandasir/lektvo/releases/latest" target="_blank" rel="noopener">Releases 下载</a>
+            <a href="https://github.com/pandasir/lektvo/actions" target="_blank" rel="noopener">Release CI</a>
+          </div>
+          <div class="footer-col">
+            <h5>实测记录</h5>
+            <a href="https://github.com/pandasir/lektvo/blob/main/docs/encoding-notes.md" target="_blank" rel="noopener">编码识别实测</a>
+            <a href="https://github.com/pandasir/lektvo/blob/main/docs/chapter-rules.md" target="_blank" rel="noopener">分章规则与扫描</a>
+            <a href="https://github.com/pandasir/lektvo/blob/main/docs/bookshelf-perf.md" target="_blank" rel="noopener">书架性能记录</a>
+            <a href="https://github.com/pandasir/lektvo/blob/main/docs/legado-sources.md" target="_blank" rel="noopener">书源与订阅实测</a>
+          </div>
+          <div class="footer-col">
+            <h5>致谢</h5>
+            <a href="https://github.com/gedoor/legado" target="_blank" rel="noopener">Legado（阅读）</a>
+            <a href="https://github.com/adobe-fonts/source-han-serif" target="_blank" rel="noopener">Source Han Serif（OFL 1.1）</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Lektvo · 仓库根目录当前尚未添加开源许可证文件，二次分发或商用请联系作者。</span>
+        <span>Android 8.0+ · Kotlin &amp; Jetpack Compose</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

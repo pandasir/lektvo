@@ -8,7 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Build
 import android.view.WindowManager
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -22,14 +25,25 @@ import com.lektvo.reader.domain.reader.ReaderFont
 import com.lektvo.reader.domain.reader.displayRange
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.ui.text.font.FontFamily
+import com.lektvo.reader.ui.common.theme.PaperSerif
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +53,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +78,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -245,6 +264,7 @@ fun ReaderScreen(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val turner = remember { PageTurnerState() }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
     var settingsTab by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -265,16 +285,24 @@ fun ReaderScreen(
         }
     }
 
-    DisposableEffect(state.settings.brightness) {
+    DisposableEffect(view) {
         val window = (view.context as? Activity)?.window
-        val previous = window?.attributes?.screenBrightness
-        if (window != null && state.settings.brightness >= 0f) {
-            window.attributes = window.attributes.also { it.screenBrightness = state.settings.brightness }
-        }
+        val initialBrightness = window?.attributes?.screenBrightness
         onDispose {
-            if (window != null && previous != null) {
-                window.attributes = window.attributes.also { it.screenBrightness = previous }
+            if (window != null && initialBrightness != null) {
+                window.attributes = window.attributes.also { it.screenBrightness = initialBrightness }
             }
+        }
+    }
+    LaunchedEffect(view, state.settings.brightness) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        val target = if (state.settings.brightness >= 0f) {
+            state.settings.brightness
+        } else {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        if (window.attributes.screenBrightness != target) {
+            window.attributes = window.attributes.also { it.screenBrightness = target }
         }
     }
 
@@ -307,6 +335,46 @@ fun ReaderScreen(
     val scrollFlip = remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
     val panelOpen = editor != null || askToAdd || state.addingPreview || search || (bookOpen && relink == null) || reunionOpen || passage != null
+    val immersiveFullscreen = state.settings.fullscreen && addPreview == null
+    val showSystemBars = !immersiveFullscreen || state.controlsVisible || state.tocOpen || state.settingsOpen || panelOpen
+
+    DisposableEffect(immersiveFullscreen) {
+        val window = (view.context as? Activity)?.window
+        val previousCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else null
+        if (immersiveFullscreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            window.attributes = window.attributes.also {
+                it.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        onDispose {
+            if (previousCutoutMode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+                window.attributes = window.attributes.also {
+                    it.layoutInDisplayCutoutMode = previousCutoutMode
+                }
+            }
+        }
+    }
+
+    DisposableEffect(view) {
+        onDispose {
+            val window = (view.context as? Activity)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    LaunchedEffect(immersiveFullscreen, showSystemBars) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (showSystemBars) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
     val flip: (Boolean) -> Unit = flip@{ forward ->
         if (selection != null || panelOpen) return@flip
         if (state.settings.flipMode == FlipMode.SCROLL) {
@@ -314,10 +382,12 @@ fun ReaderScreen(
             return@flip
         }
         val paginated = state.paginated ?: return@flip
+        val canAnimate = state.settings.flipMode != FlipMode.NONE && viewModel.peekAdjacentPage(forward) != null
         turner.flip(
             forward = forward,
-            current = OutgoingPage(paginated, state.pageIndex),
-            animated = state.settings.flipMode != FlipMode.NONE,
+            current = PageSnapshot(paginated, state.pageIndex),
+            widthPx = viewportWidthPx,
+            animated = canAnimate,
             scope = scope,
             onAdvance = { if (forward) viewModel.nextPage() else viewModel.prevPage() },
         )
@@ -373,7 +443,7 @@ fun ReaderScreen(
     }
     val stable = foreground && !panelOpen && selection == null && !state.controlsVisible && !state.settingsOpen &&
         !state.tocOpen && !showHint && state.boundaryHint == null && !pageDragging &&
-        turner.outgoing == null && state.previewTitle == null
+        !turner.isActive && state.previewTitle == null
     val stampInMargin = state.settings.horizontalPaddingDp >= 20f
     val reunionName = reunion.joinToString("、") { it.keywords.replace('\n', '、') }
     val records by remember(chapter?.bookId, state.previewTitle) {
@@ -447,11 +517,25 @@ fun ReaderScreen(
         } catch (_: Exception) { false }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+    val cutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+    // 沉浸全屏时固定按硬件刘海安全区留白，脱离动态 statusBars/navigationBars，避免开关控制栏引起重排或跳行。
+    val contentInsetModifier = if (immersiveFullscreen) {
+        Modifier.padding(
+            start = cutoutPadding.calculateStartPadding(layoutDirection),
+            top = maxOf(cutoutPadding.calculateTopPadding(), 6.dp),
+            end = cutoutPadding.calculateEndPadding(layoutDirection),
+            bottom = maxOf(cutoutPadding.calculateBottomPadding(), 6.dp),
+        )
+    } else {
+        Modifier.safeDrawingPadding()
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(palette.background)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding()
+                .then(contentInsetModifier)
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         onReaderTap(offset, size.width)
@@ -468,7 +552,7 @@ fun ReaderScreen(
                 ReaderTopBar(state, palette, onBack, headerModifier, addPreview)
             } else if (state.settings.pageInfo) {
                 PageHeader(
-                    title = state.book?.title.orEmpty(),
+                    title = state.chapterTitle.ifBlank { state.book?.title.orEmpty() },
                     percent = state.progressPercent,
                     palette = palette,
                     horizontalPaddingDp = state.settings.horizontalPaddingDp,
@@ -480,6 +564,7 @@ fun ReaderScreen(
                     val widthPx = constraints.maxWidth
                     val heightPx = constraints.maxHeight
                     val fontScale = LocalConfiguration.current.fontScale
+                    viewportWidthPx = widthPx.toFloat()
                     LaunchedEffect(widthPx, heightPx, fontScale) {
                         viewModel.onViewport(
                             width = widthPx,
@@ -526,9 +611,11 @@ fun ReaderScreen(
                             paginated = paginated,
                             palette = palette,
                             turner = turner,
-                            onFlip = flip,
+                            canDrag = !panelOpen && !state.controlsVisible && selection == null,
+                            peekAdjacent = viewModel::peekAdjacentPage,
+                            onAdvance = { forward -> if (forward) viewModel.nextPage() else viewModel.prevPage() },
                             selection = selection,
-                            canSelect = !panelOpen && !state.controlsVisible && turner.outgoing == null,
+                            canSelect = !panelOpen && !state.controlsVisible,
                             onSelect = { selection = it },
                             onTap = onReaderTap,
                             onSelectionPage = { selectionPage = it },
@@ -582,6 +669,11 @@ fun ReaderScreen(
                                 onClick = {
                                     val manager = view.context.getSystemService(android.content.ClipboardManager::class.java)
                                     manager?.setPrimaryClip(android.content.ClipData.newPlainText("原文", excerpt))
+                                    selection = null
+                                    scope.launch {
+                                        snackbar.currentSnackbarData?.dismiss()
+                                        snackbar.showSnackbar("已复制", duration = SnackbarDuration.Short)
+                                    }
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             ) { Text("复制", color = palette.text) }
@@ -603,11 +695,17 @@ fun ReaderScreen(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 ) { Text("关联这段原文", color = palette.accent) }
                             } else {
+                                val canBacktrack = state.previewTitle == null
                                 TextButton(
                                     onClick = { search = true },
-                                    enabled = state.previewTitle == null,
+                                    enabled = canBacktrack,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                ) { Text("回溯", color = palette.text) }
+                                ) {
+                                    Text(
+                                        "回溯",
+                                        color = if (canBacktrack) palette.text else palette.secondary.copy(alpha = 0.45f),
+                                    )
+                                }
                                 TextButton(
                                     onClick = { openEditor("clue") },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -631,30 +729,79 @@ fun ReaderScreen(
             }
         }
 
-        if (state.controlsVisible) {
-            ReaderControls(
-                state = state,
-                palette = palette,
-                onBack = onBack,
-                onAddPreview = addPreview,
-                onToc = viewModel::openToc,
-                onSettings = { tab ->
-                    settingsTab = tab
-                    viewModel.openSettings()
-                },
-                onNight = { viewModel.updateSettings { it.toggleNight() } },
-                onScrub = { fraction ->
-                    val target = (fraction * state.chapters.size).toInt()
-                        .coerceIn(0, (state.chapters.size - 1).coerceAtLeast(0))
-                    viewModel.jumpToChapter(target)
-                },
-                onPrevChapter = { viewModel.jumpToChapter((state.chapterIndex - 1).coerceAtLeast(0)) },
-                onNextChapter = {
-                    viewModel.jumpToChapter((state.chapterIndex + 1).coerceAtMost(state.chapters.lastIndex))
-                },
-                onHide = viewModel::hideControls,
-                onReunion = if (reunion.isNotEmpty() && !stampInMargin) ({ viewModel.hideControls(); reunionOpen = true }) else null,
-            )
+        ReaderControls(
+            visible = state.controlsVisible,
+            state = state,
+            palette = palette,
+            onBack = onBack,
+            onAddPreview = addPreview,
+            onToc = viewModel::openToc,
+            onSettings = { tab ->
+                settingsTab = tab
+                viewModel.openSettings()
+            },
+            onNight = { viewModel.updateSettings { it.toggleNight() } },
+            onScrubChapter = { target ->
+                viewModel.jumpToChapter(
+                    ordinal = target,
+                    recordUndo = true,
+                    showFloatingUndo = false,
+                    preserveOrigin = true,
+                )
+            },
+            onScrubPage = { page ->
+                viewModel.jumpToPage(page, recordUndo = true, preserveOrigin = true)
+            },
+            onPrevChapter = {
+                viewModel.jumpToChapter(
+                    ordinal = (state.chapterIndex - 1).coerceAtLeast(0),
+                    recordUndo = true,
+                    showFloatingUndo = false,
+                    preserveOrigin = true,
+                )
+            },
+            onNextChapter = {
+                viewModel.jumpToChapter(
+                    ordinal = (state.chapterIndex + 1).coerceAtMost(state.chapters.lastIndex),
+                    recordUndo = true,
+                    showFloatingUndo = false,
+                    preserveOrigin = true,
+                )
+            },
+            onUndoJump = viewModel::undoJump,
+            onHide = viewModel::hideControls,
+            onReunion = if (reunion.isNotEmpty() && !stampInMargin) ({ viewModel.hideControls(); reunionOpen = true }) else null,
+        )
+
+        val floatingUndo = state.jumpOrigin?.takeIf {
+            it.showFloatingUndo &&
+                !state.controlsVisible &&
+                !state.tocOpen &&
+                !state.settingsOpen &&
+                !panelOpen &&
+                selection == null &&
+                state.boundaryHint == null &&
+                !showHint
+        }
+        if (floatingUndo != null) {
+            LaunchedEffect(floatingUndo) {
+                delay(6_000)
+                viewModel.clearFloatingUndo()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(bottom = 84.dp, start = Spacing.lg, end = Spacing.lg),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                JumpUndoPill(
+                    origin = floatingUndo,
+                    palette = palette,
+                    onUndo = viewModel::undoJump,
+                    onDismiss = viewModel::clearFloatingUndo,
+                )
+            }
         }
 
         state.boundaryHint?.let { hint ->
@@ -689,7 +836,14 @@ fun ReaderScreen(
             TocOverlay(
                 state = state,
                 palette = palette,
-                onPick = viewModel::jumpToChapter,
+                onPick = { ordinal ->
+                    viewModel.jumpToChapter(
+                        ordinal = ordinal,
+                        recordUndo = true,
+                        showFloatingUndo = true,
+                        preserveOrigin = false,
+                    )
+                },
                 onDismiss = viewModel::closeToc,
             )
         }
@@ -929,42 +1083,7 @@ private fun HintPill(text: String, palette: ReaderPalette) {
 
 // ---------------------------------------------------------------- 翻页
 
-private data class OutgoingPage(val paginated: Paginated, val pageIndex: Int)
 private data class ScrollSample(val chapterIndex: Int, val sourceOffset: Int, val matchesRestored: Boolean)
-
-/** 翻页动画状态：让「点两侧」与「拖拽」共用同一套动画。 */
-@Stable
-private class PageTurnerState {
-    var outgoing by mutableStateOf<OutgoingPage?>(null)
-        private set
-    var direction by mutableIntStateOf(0)
-        private set
-    var animating by mutableStateOf(false)
-        private set
-    val progress = Animatable(0f)
-
-    fun flip(
-        forward: Boolean,
-        current: OutgoingPage,
-        animated: Boolean,
-        scope: CoroutineScope,
-        onAdvance: () -> Boolean,
-    ) {
-        if (animating) return
-        if (!onAdvance()) return
-        if (!animated) return
-        outgoing = current
-        direction = if (forward) 1 else -1
-        animating = true
-        scope.launch {
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(durationMillis = Motion.PAGE_TURN, easing = FastOutSlowInEasing))
-            outgoing = null
-            progress.snapTo(0f)
-            animating = false
-        }
-    }
-}
 
 @Composable
 private fun PagedReader(
@@ -972,7 +1091,9 @@ private fun PagedReader(
     paginated: Paginated,
     palette: ReaderPalette,
     turner: PageTurnerState,
-    onFlip: (Boolean) -> Unit,
+    canDrag: Boolean,
+    peekAdjacent: (Boolean) -> PageSnapshot?,
+    onAdvance: (Boolean) -> Boolean,
     selection: TextRange?,
     canSelect: Boolean,
     onSelect: (TextRange) -> Unit,
@@ -980,11 +1101,39 @@ private fun PagedReader(
     onSelectionPage: (Int) -> Unit,
     onPageDragging: (Boolean) -> Unit,
 ) {
-    val currentFlip by rememberUpdatedState(onFlip)
-    var dragTotal by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val mode = state.settings.flipMode
+    val animated = mode != FlipMode.NONE
     val page = paginated.pages.getOrNull(state.pageIndex)
-    DisposableEffect(Unit) { onDispose { onPageDragging(false) } }
+
+    val currentPaginated by rememberUpdatedState(paginated)
+    val currentPageIndex by rememberUpdatedState(state.pageIndex)
+    val currentCanFlip by rememberUpdatedState<(Boolean) -> Boolean>({ forward ->
+        if (forward) state.canGoNext else state.canGoPrev
+    })
+    val currentPeekAdjacent by rememberUpdatedState(peekAdjacent)
+    val currentOnAdvance by rememberUpdatedState(onAdvance)
+    val currentAnimated by rememberUpdatedState(animated)
+    val currentSelection by rememberUpdatedState(selection)
+    val currentCanDrag by rememberUpdatedState(canDrag)
+
+    val maxBoundaryPx = with(density) { 48.dp.toPx() }
+    val minVelocityPxPerSec = with(density) { 600.dp.toPx() }
+    val minFlingDistancePx = with(density) { 12.dp.toPx() }
+    val coverShadowWidthPx = with(density) { 16.dp.toPx() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            turner.interruptAndReset()
+            onPageDragging(false)
+        }
+    }
+    LaunchedEffect(mode) {
+        turner.interruptAndReset()
+        onPageDragging(false)
+    }
+
     var lastEdgeStep by remember(selection == null) { mutableStateOf(0L) }
     val selectionModifier = if (page == null) Modifier else Modifier.selectBodyText(
         paginated.chapter, paginated.verticalPaddingPx - page.top, selection, canSelect, onSelect, onTap,
@@ -1007,49 +1156,143 @@ private fun PagedReader(
             .fillMaxSize()
             .testTag("Reader body")
             .then(selectionModifier)
-            .pointerInput(mode, selection == null) {
-                if (selection != null) return@pointerInput
-                detectHorizontalDragGestures(
-                    onDragStart = { dragTotal = 0f; onPageDragging(true) },
-                    onDragEnd = {
+            .pointerInput(mode, canDrag) {
+                if (!canDrag) return@pointerInput
+                val velocityTracker = VelocityTracker()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    velocityTracker.resetTracking()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var dragStarted = false
+                    val change = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                        if (!currentCanDrag || currentSelection != null) return@awaitHorizontalTouchSlopOrCancellation
+                        change.consume()
+                        dragStarted = true
+                        onPageDragging(true)
+                        turner.beginDrag(size.width.toFloat())
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        turner.updateDrag(
+                            deltaPx = over,
+                            maxBoundaryPx = maxBoundaryPx,
+                            animated = currentAnimated,
+                            canFlip = currentCanFlip,
+                            peekAdjacent = currentPeekAdjacent,
+                        )
+                    }
+                    if (change != null && dragStarted) {
+                        val completed = horizontalDrag(change.id) { dragChange ->
+                            val delta = dragChange.positionChange().x
+                            dragChange.consume()
+                            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                            turner.updateDrag(
+                                deltaPx = delta,
+                                maxBoundaryPx = maxBoundaryPx,
+                                animated = currentAnimated,
+                                canFlip = currentCanFlip,
+                                peekAdjacent = currentPeekAdjacent,
+                            )
+                        }
                         onPageDragging(false)
-                        if (dragTotal <= -56f) currentFlip(true) else if (dragTotal >= 56f) currentFlip(false)
-                    },
-                    onDragCancel = { dragTotal = 0f; onPageDragging(false) },
-                ) { _, dragAmount -> dragTotal += dragAmount }
+                        if (!completed) {
+                            turner.cancelDrag(animated = currentAnimated, scope = scope)
+                        } else {
+                            val vx = velocityTracker.calculateVelocity().x
+                            turner.finishDrag(
+                                current = PageSnapshot(currentPaginated, currentPageIndex),
+                                velocityPxPerSec = vx,
+                                minVelocityPxPerSec = minVelocityPxPerSec,
+                                minFlingDistancePx = minFlingDistancePx,
+                                animated = currentAnimated,
+                                scope = scope,
+                                onAdvance = currentOnAdvance,
+                            )
+                        }
+                    }
+                }
             },
     ) {
-        val p = turner.progress.value
         val width = size.width
         val height = size.height
+        val dx = turner.currentOffsetPx
+        val dir = turner.direction
         val out = turner.outgoing
-        if (out == null) {
+        val preview = turner.dragPreview
+
+        if (!turner.isActive || dir == 0 || mode == FlipMode.NONE) {
             drawPage(paginated, state.pageIndex, 0f, palette, width, height, selection)
             return@Canvas
         }
-        val direction = turner.direction.toFloat()
+
         when (mode) {
             FlipMode.SLIDE -> {
-                drawPage(out.paginated, out.pageIndex, -direction * p * width, palette, width, height)
-                drawPage(paginated, state.pageIndex, direction * (1f - p) * width, palette, width, height)
+                if (out != null) {
+                    drawPage(out.paginated, out.pageIndex, dx, palette, width, height)
+                    val incomingX = if (dir > 0) width + dx else -width + dx
+                    drawPage(paginated, state.pageIndex, incomingX, palette, width, height)
+                } else {
+                    drawPage(paginated, state.pageIndex, dx, palette, width, height)
+                    if (preview != null) {
+                        val previewX = if (dir > 0) width + dx else -width + dx
+                        drawPage(preview.paginated, preview.pageIndex, previewX, palette, width, height)
+                    }
+                }
             }
 
             FlipMode.COVER -> {
-                drawPage(out.paginated, out.pageIndex, 0f, palette, width, height)
-                val incoming = direction * (1f - p) * width
-                drawPage(paginated, state.pageIndex, incoming, palette, width, height)
-                // 新页面的前沿留一道阴影，方向感更明确
-                val shadowLeft = if (direction > 0f) incoming - 6f else incoming + width
-                drawRect(
-                    color = Color.Black.copy(alpha = 0.12f),
-                    topLeft = Offset(shadowLeft, 0f),
-                    size = Size(6f, height),
-                )
+                if (out != null) {
+                    if (dir > 0) {
+                        // 经典抽页向后翻：底层静止露出下一页，顶层当前页带不透明底色向左滑出
+                        drawPage(paginated, state.pageIndex, 0f, palette, width, height)
+                        drawPage(out.paginated, out.pageIndex, dx, palette, width, height, fillBackground = true)
+                        drawCoverEdgeShadow(edgeX = dx + width, height = height, palette = palette, shadowWidthPx = coverShadowWidthPx)
+                    } else {
+                        // 经典抽页向前翻：底层静止保留旧页，顶层上一页带不透明底色从左侧滑入覆盖
+                        drawPage(out.paginated, out.pageIndex, 0f, palette, width, height)
+                        drawPage(paginated, state.pageIndex, -width + dx, palette, width, height, fillBackground = true)
+                        drawCoverEdgeShadow(edgeX = dx, height = height, palette = palette, shadowWidthPx = coverShadowWidthPx)
+                    }
+                } else {
+                    if (dir > 0) {
+                        if (preview != null) {
+                            drawPage(preview.paginated, preview.pageIndex, 0f, palette, width, height)
+                        }
+                        drawPage(paginated, state.pageIndex, dx, palette, width, height, fillBackground = true)
+                        drawCoverEdgeShadow(edgeX = dx + width, height = height, palette = palette, shadowWidthPx = coverShadowWidthPx)
+                    } else {
+                        if (preview != null) {
+                            drawPage(paginated, state.pageIndex, 0f, palette, width, height)
+                            drawPage(preview.paginated, preview.pageIndex, -width + dx, palette, width, height, fillBackground = true)
+                            drawCoverEdgeShadow(edgeX = dx, height = height, palette = palette, shadowWidthPx = coverShadowWidthPx)
+                        } else {
+                            // 边界/未缓存阻尼拖拽时轻推当前页提供回弹手感
+                            drawPage(paginated, state.pageIndex, dx, palette, width, height, fillBackground = true)
+                        }
+                    }
+                }
             }
 
-            else -> drawPage(paginated, state.pageIndex, 0f, palette, width, height)
+            else -> drawPage(paginated, state.pageIndex, 0f, palette, width, height, selection)
         }
     }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCoverEdgeShadow(
+    edgeX: Float,
+    height: Float,
+    palette: ReaderPalette,
+    shadowWidthPx: Float,
+) {
+    if (edgeX <= 0f || edgeX >= size.width) return
+    val startAlpha = if (palette.isDark) 0.30f else 0.14f
+    drawRect(
+        brush = Brush.horizontalGradient(
+            colors = listOf(Color.Black.copy(alpha = startAlpha), Color.Transparent),
+            startX = edgeX,
+            endX = edgeX + shadowWidthPx,
+        ),
+        topLeft = Offset(edgeX, 0f),
+        size = Size(shadowWidthPx, height),
+    )
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
@@ -1060,7 +1303,15 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     width: Float,
     height: Float,
     selection: TextRange? = null,
+    fillBackground: Boolean = false,
 ) {
+    if (fillBackground) {
+        drawRect(
+            color = palette.background,
+            topLeft = Offset(translateX, 0f),
+            size = Size(width, height),
+        )
+    }
     val page = paginated.pages.getOrNull(pageIndex) ?: return
     val left = paginated.horizontalPaddingPx + translateX
     val right = (width - paginated.horizontalPaddingPx + translateX).coerceAtLeast(left + 1f)
@@ -1506,6 +1757,7 @@ private fun ChapterErrorCard(
 
 @Composable
 private fun ReaderControls(
+    visible: Boolean,
     state: ReaderUiState,
     palette: ReaderPalette,
     onBack: () -> Unit,
@@ -1513,43 +1765,80 @@ private fun ReaderControls(
     onToc: () -> Unit,
     onSettings: (Int) -> Unit,
     onNight: () -> Unit,
-    onScrub: (Float) -> Unit,
+    onScrubChapter: (Int) -> Unit,
+    onScrubPage: (Int) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
+    onUndoJump: () -> Unit,
     onHide: () -> Unit,
     onReunion: (() -> Unit)?,
 ) {
     val scrim = Color.Black.copy(alpha = if (palette.isDark) 0.5f else 0.3f)
     Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrim)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onHide,
-                ),
-        )
-        Column(
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(Motion.FAST)),
+            exit = fadeOut(tween(Motion.FAST)),
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onHide,
+                    ),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(tween(Motion.FAST)) { -it / 2 } + fadeIn(tween(Motion.FAST)),
+            exit = slideOutVertically(tween(Motion.FAST)) { -it / 2 } + fadeOut(tween(Motion.FAST)),
+            modifier = Modifier.align(Alignment.TopCenter),
         ) {
             ReaderTopBar(state, palette, onBack, Modifier.statusBarsPadding(), onAddPreview)
-            if (onReunion != null) {
-                TextButton(onClick = onReunion, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text("本页留意", color = palette.text, modifier = Modifier.background(palette.surface).padding(8.dp))
+        }
+
+        AnimatedVisibility(
+            visible = visible && onReunion != null,
+            enter = fadeIn(tween(Motion.FAST)),
+            exit = fadeOut(tween(Motion.FAST)),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            onReunion?.let { openReunion ->
+                TextButton(onClick = openReunion) {
+                    Text(
+                        "本页留意",
+                        color = palette.text,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.surface)
+                            .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                    )
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(tween(Motion.FAST)) { it / 2 } + fadeIn(tween(Motion.FAST)),
+            exit = slideOutVertically(tween(Motion.FAST)) { it / 2 } + fadeOut(tween(Motion.FAST)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             ReaderBottomBar(
                 state = state,
                 palette = palette,
                 onToc = onToc,
                 onSettings = onSettings,
                 onNight = onNight,
-                onScrub = onScrub,
+                onScrubChapter = onScrubChapter,
+                onScrubPage = onScrubPage,
                 onPrevChapter = onPrevChapter,
                 onNextChapter = onNextChapter,
+                onUndoJump = onUndoJump,
             )
         }
     }
@@ -1615,16 +1904,49 @@ private fun ReaderBottomBar(
     onToc: () -> Unit,
     onSettings: (Int) -> Unit,
     onNight: () -> Unit,
-    onScrub: (Float) -> Unit,
+    onScrubChapter: (Int) -> Unit,
+    onScrubPage: (Int) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
+    onUndoJump: () -> Unit,
 ) {
     val chapterCount = state.chapters.size.coerceAtLeast(1)
-    var scrubbing by remember(state.chapterIndex) {
-        mutableFloatStateOf((state.chapterIndex + 0.5f) / chapterCount)
+    val singleChapterPaged = state.chapters.size <= 1 &&
+        state.settings.flipMode != FlipMode.SCROLL &&
+        state.pageCount > 1
+    val pageCount = state.pageCount.coerceAtLeast(1)
+
+    var scrubbing by remember(state.chapterIndex, chapterCount, state.pageIndex, pageCount, singleChapterPaged) {
+        val initial = if (singleChapterPaged) {
+            state.pageIndex.toFloat() / (pageCount - 1).coerceAtLeast(1)
+        } else if (chapterCount > 1) {
+            state.chapterIndex.toFloat() / (chapterCount - 1)
+        } else {
+            0f
+        }
+        mutableFloatStateOf(initial.coerceIn(0f, 1f))
     }
-    val scrubIndex = (scrubbing * chapterCount).toInt().coerceIn(0, chapterCount - 1)
-    val scrubTitle = state.chapters.getOrNull(scrubIndex)?.title.orEmpty()
+
+    val scrubIndex = if (chapterCount > 1) {
+        (scrubbing * (chapterCount - 1)).roundToInt().coerceIn(0, chapterCount - 1)
+    } else {
+        0
+    }
+    val scrubPage = if (singleChapterPaged) {
+        (scrubbing * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+    } else {
+        state.pageIndex
+    }
+    val counterText = if (singleChapterPaged) {
+        "第 ${scrubPage + 1}/$pageCount 页"
+    } else {
+        "第 ${scrubIndex + 1}/$chapterCount 章"
+    }
+    val scrubTitle = if (singleChapterPaged) {
+        state.chapterTitle.ifBlank { state.book?.title.orEmpty() }
+    } else {
+        state.chapters.getOrNull(scrubIndex)?.title.orEmpty()
+    }
 
     Surface(
         color = palette.surface,
@@ -1636,6 +1958,41 @@ private fun ReaderBottomBar(
                 .padding(horizontal = Spacing.xl, vertical = Spacing.lg)
                 .navigationBarsPadding(),
         ) {
+            state.jumpOrigin?.let { origin ->
+                val originLabel = origin.chapterTitle.ifBlank { "第 ${origin.chapterIndex + 1} 章" }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.sm),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Surface(
+                        onClick = onUndoJump,
+                        shape = RoundedCornerShape(50),
+                        color = palette.background,
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, palette.divider),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.History,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "回到原位置 · $originLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ChapterStepButton(
                     label = "上一章",
@@ -1645,7 +2002,7 @@ private fun ReaderBottomBar(
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "第 ${state.chapterIndex + 1}/$chapterCount 章",
+                    text = counterText,
                     color = palette.secondary,
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -1661,7 +2018,10 @@ private fun ReaderBottomBar(
             Slider(
                 value = scrubbing,
                 onValueChange = { scrubbing = it },
-                onValueChangeFinished = { onScrub(scrubbing) },
+                onValueChangeFinished = {
+                    if (singleChapterPaged) onScrubPage(scrubPage) else onScrubChapter(scrubIndex)
+                },
+                enabled = singleChapterPaged || chapterCount > 1,
                 colors = sliderColors(palette),
             )
 
@@ -1678,6 +2038,65 @@ private fun ReaderBottomBar(
             Spacer(Modifier.height(Spacing.md))
 
             ReadingActions(palette, onToc, onSettings, onNight)
+        }
+    }
+}
+
+@Composable
+private fun JumpUndoPill(
+    origin: JumpOrigin,
+    palette: ReaderPalette,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val originLabel = origin.chapterTitle.ifBlank { "第 ${origin.chapterIndex + 1} 章" }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = palette.surface,
+        shadowElevation = 6.dp,
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, palette.divider),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = Spacing.md, end = Spacing.xs, top = Spacing.xs, bottom = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onUndo)
+                    .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "回到原位置 · $originLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "关闭撤回提示",
+                    tint = palette.secondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -2032,12 +2451,35 @@ private fun ReaderSettingsSheet(
                 bars.isAppearanceLightNavigationBars = !palette.isDark
             }
         }
+        // ModalBottomSheet 位于独立 Dialog Window，必须同步 screenBrightness 才能在开面板拖动时实时变暗/变亮。
+        DisposableEffect(sheetView) {
+            val window = (sheetView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            val initialBrightness = window?.attributes?.screenBrightness
+            onDispose {
+                if (window != null && initialBrightness != null) {
+                    window.attributes = window.attributes.also { it.screenBrightness = initialBrightness }
+                }
+            }
+        }
+        LaunchedEffect(sheetView, state.settings.brightness) {
+            val window = (sheetView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                ?: return@LaunchedEffect
+            val target = if (state.settings.brightness >= 0f) {
+                state.settings.brightness
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            if (window.attributes.screenBrightness != target) {
+                window.attributes = window.attributes.also { it.screenBrightness = target }
+            }
+        }
+        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.62f)
+                .heightIn(max = maxSheetHeight)
                 .padding(horizontal = Spacing.xl)
-                .padding(bottom = Spacing.lg)
+                .padding(bottom = Spacing.md)
                 .navigationBarsPadding(),
         ) {
             SheetHeader(
@@ -2047,13 +2489,13 @@ private fun ReaderSettingsSheet(
                 closeContainer = palette.background,
                 closeTint = palette.text,
             )
-            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Box(Modifier.weight(1f, fill = false).padding(vertical = Spacing.sm)) {
                 when (tab) {
                     0 -> TypesettingTab(state, palette, viewModel)
                     1 -> AppearanceTab(state, palette, viewModel)
                     else -> Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.md),
                     ) {
                         val quickActions = buildList {
                             if (onDetails != null) add("书籍详情" to onDetails)
@@ -2117,12 +2559,48 @@ private fun TypesettingTab(state: ReaderUiState, palette: ReaderPalette, viewMod
             contentColor = palette.text, selectedContentColor = palette.onAccent,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("字体", Modifier.weight(1f), color = palette.text)
-            ReaderFont.entries.forEach { font ->
-                TextButton(onClick = { viewModel.updateSettings { it.copy(font = font) } }) {
-                    Text(font.label, color = if (settings.font == font) palette.accent else palette.secondary,
-                        fontWeight = if (settings.font == font) FontWeight.Bold else FontWeight.Normal)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "字体",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.text,
+                modifier = Modifier.width(72.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = palette.background,
+            ) {
+                Row(
+                    modifier = Modifier.padding(Spacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    ReaderFont.entries.forEach { font ->
+                        val isSelected = settings.font == font
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (isSelected) palette.accent else Color.Transparent,
+                            contentColor = if (isSelected) palette.onAccent else palette.secondary,
+                            modifier = Modifier.selectable(
+                                selected = isSelected,
+                                onClick = { viewModel.updateSettings { it.copy(font = font) } },
+                            ),
+                        ) {
+                            Text(
+                                text = font.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = when (font) {
+                                        ReaderFont.SONG -> PaperSerif
+                                        ReaderFont.SANS -> FontFamily.SansSerif
+                                    },
+                                ),
+                                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2186,6 +2664,9 @@ private fun TypesettingTab(state: ReaderUiState, palette: ReaderPalette, viewMod
 @Composable
 private fun AppearanceTab(state: ReaderUiState, palette: ReaderPalette, viewModel: ReaderViewModel) {
     val settings = state.settings
+    val context = LocalContext.current
+    val systemBrightness = remember(context) { readSystemBrightness(context) }
+    val followingSystem = settings.brightness < 0f
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
@@ -2200,29 +2681,43 @@ private fun AppearanceTab(state: ReaderUiState, palette: ReaderPalette, viewMode
                 )
             }
         }
-        CompactSlider(
-            label = "亮度",
-            value = settings.brightness.coerceAtLeast(0.05f),
-            range = 0.05f..1f,
-            palette = palette,
-            formatValue = { draft ->
-                if (settings.brightness < 0f && draft == 0.05f) "自动" else "${(draft * 100).toInt()}%"
-            },
-            previewDebounceMs = 0L,
-            onPreview = viewModel::previewBrightness,
-            onCommit = viewModel::setBrightness,
-        )
-        if (settings.brightness >= 0f) {
-            Text(
-                text = "恢复跟随系统亮度",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.accent,
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .clip(RoundedCornerShape(50))
-                    .clickable { viewModel.setBrightness(-1f) }
-                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                CompactSlider(
+                    label = "亮度",
+                    value = if (followingSystem) systemBrightness else settings.brightness.coerceIn(MIN_READER_BRIGHTNESS, 1f),
+                    range = MIN_READER_BRIGHTNESS..1f,
+                    palette = palette,
+                    formatValue = { draft ->
+                        if (followingSystem) "自动" else "${(draft * 100).toInt()}%"
+                    },
+                    previewDebounceMs = 0L,
+                    onPreview = viewModel::previewBrightness,
+                    onCommit = viewModel::setBrightness,
+                )
+            }
+            Surface(
+                onClick = {
+                    if (followingSystem) {
+                        viewModel.setBrightness(systemBrightness)
+                    } else {
+                        viewModel.setBrightness(-1f)
+                    }
+                },
+                shape = RoundedCornerShape(50),
+                color = if (followingSystem) palette.accent else palette.background,
+                contentColor = if (followingSystem) palette.onAccent else palette.text,
+            ) {
+                Text(
+                    text = "跟随系统",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                )
+            }
         }
         SettingRow(
             title = "页眉页脚",
@@ -2233,6 +2728,19 @@ private fun AppearanceTab(state: ReaderUiState, palette: ReaderPalette, viewMode
                 Switch(
                     checked = settings.pageInfo,
                     onCheckedChange = { viewModel.togglePageInfo() },
+                    colors = readerSwitchColors(palette),
+                )
+            },
+        )
+        SettingRow(
+            title = "沉浸全屏",
+            description = "阅读时隐藏状态栏与导航栏，呼出菜单时显示",
+            titleColor = palette.text,
+            descriptionColor = palette.secondary,
+            trailing = {
+                Switch(
+                    checked = settings.fullscreen,
+                    onCheckedChange = { viewModel.toggleFullscreen() },
                     colors = readerSwitchColors(palette),
                 )
             },
@@ -2257,7 +2765,7 @@ private fun AppearanceTab(state: ReaderUiState, palette: ReaderPalette, viewMode
 private fun FlipTab(state: ReaderUiState, palette: ReaderPalette, viewModel: ReaderViewModel) {
     val settings = state.settings
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
         Text(
@@ -2498,3 +3006,22 @@ private fun readerSwitchColors(palette: ReaderPalette) = SwitchDefaults.colors(
     uncheckedTrackColor = palette.background,
     uncheckedBorderColor = palette.secondary.copy(alpha = 0.5f),
 )
+
+internal const val MIN_READER_BRIGHTNESS = 0.05f
+internal const val DEFAULT_SYSTEM_BRIGHTNESS = 0.5f
+
+/** 将系统亮度整数值归一化到阅读器安全区间 [0.05f, 1.0f]，非法或异常值回退 0.5f。 */
+internal fun normalizeSystemBrightness(raw: Int?, maxScale: Int = 255): Float {
+    if (raw == null || raw < 0 || maxScale <= 0) return DEFAULT_SYSTEM_BRIGHTNESS
+    return (raw.toFloat() / maxScale.toFloat()).coerceIn(MIN_READER_BRIGHTNESS, 1f)
+}
+
+private fun readSystemBrightness(context: Context): Float = runCatching {
+    val resId = context.resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    val maxScale = if (resId != 0) context.resources.getInteger(resId).takeIf { it > 0 } ?: 255 else 255
+    val raw = android.provider.Settings.System.getInt(
+        context.contentResolver,
+        android.provider.Settings.System.SCREEN_BRIGHTNESS,
+    )
+    normalizeSystemBrightness(raw, maxScale)
+}.getOrDefault(DEFAULT_SYSTEM_BRIGHTNESS)

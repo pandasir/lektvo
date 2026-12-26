@@ -39,6 +39,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** 显式跳转（目录/进度条/上下章）前的阅读位置，供一步撤回使用。 */
+data class JumpOrigin(
+    val chapterIndex: Int,
+    val sourceOffset: Int,
+    val chapterTitle: String,
+    val showFloatingUndo: Boolean = false,
+)
+
 data class ReaderUiState(
     val book: Book? = null,
     val chapters: List<Chapter> = emptyList(),
@@ -71,6 +79,8 @@ data class ReaderUiState(
     val addedBookId: String? = null,
     val addPreviewError: String? = null,
     val lastPagePrompt: LastPageDisposition? = null,
+    /** 显式跳章/跳页前的位置，供一步撤回；手动翻页或跨章滚动后自动清空。 */
+    val jumpOrigin: JumpOrigin? = null,
 ) {
     val pageCount: Int get() = paginated?.pageCount ?: 0
     val progressPercent: Float
@@ -157,7 +167,7 @@ class ReaderViewModel private constructor(
         val progress = container.books.progress(id) ?: return@withLock
         saveJob?.cancel()
         pendingSourceOffset = progress.charOffset
-        _state.update { it.copy(chapterIndex = progress.chapterOrdinal, paginated = null, loading = true) }
+        _state.update { it.copy(chapterIndex = progress.chapterOrdinal, paginated = null, loading = true, jumpOrigin = null) }
         loadChapter(progress.chapterOrdinal, progress.charOffset, useCache = false)
     }
 
@@ -169,7 +179,7 @@ class ReaderViewModel private constructor(
         progressWrites.withLock {
             val (chapter, text) = readingMemory.commitPosition(id, passage, offset)
             pendingSourceOffset = offset
-            _state.update { it.copy(paginated = null, loading = true, chapterIndex = chapter.ordinal) }
+            _state.update { it.copy(paginated = null, loading = true, chapterIndex = chapter.ordinal, jumpOrigin = null) }
             loadChapter(chapter.ordinal, offset, useCache = false, verifiedText = text)
         }
     }
@@ -183,15 +193,21 @@ class ReaderViewModel private constructor(
         override fun sizeOf(key: String, value: ChapterLayout): Int =
             maxOf(value.sourceText.length, value.displayText.text.length).coerceAtLeast(1)
     }
-    private val trimListener: () -> Unit = { layoutCache.evictAll() }
+    private val paginatedCache = LruCache<String, Paginated>(4)
+    private val trimListener: () -> Unit = {
+        layoutCache.evictAll()
+        paginatedCache.evictAll()
+    }
     private val song by lazy { com.lektvo.reader.ui.common.theme.AppFonts.serif(container.appContext) }
     private fun typeface(settings: ReaderSettings) = when (settings.font) {
         ReaderFont.SONG -> song
         ReaderFont.SANS -> Typeface.SANS_SERIF
     }
     private var loadJob: Job? = null
-    private var prefetchJob: Job? = null
-    private var prefetchAttemptedKey: String? = null
+    private var nextPrefetchJob: Job? = null
+    private var prevPrefetchJob: Job? = null
+    private var nextPrefetchAttemptedKey: String? = null
+    private var prevPrefetchAttemptedKey: String? = null
     private val adjacentJobs = mutableMapOf<Int, Job>()
     private var layoutGeneration = 0
 
@@ -258,7 +274,7 @@ class ReaderViewModel private constructor(
                         _state.update { it.copy(book = updated) }
                     } else {
                         loadJob?.cancel()
-                        prefetchJob?.cancel()
+                        cancelPrefetchJobs()
                         cancelAdjacentLoads()
                         saveJob?.cancel()
                         pendingLoad = null
@@ -373,8 +389,7 @@ class ReaderViewModel private constructor(
         val token = ++loadToken
         loadJob?.cancel()
         completionJob?.cancel()
-        prefetchJob?.cancel()
-        prefetchAttemptedKey = null
+        cancelPrefetchJobs()
         val viewportWidth = this.viewportWidth
         val viewportHeight = this.viewportHeight
         val density = this.density
@@ -382,6 +397,7 @@ class ReaderViewModel private constructor(
 
         if (!useCache) {
             layoutGeneration++
+            paginatedCache.evictAll()
             cancelAdjacentLoads()
             _state.update {
                 it.copy(
@@ -394,7 +410,7 @@ class ReaderViewModel private constructor(
 
         if (useCache) {
             layoutCache[key]?.let { cached ->
-                publish(index, chapter, Paginated(cached, engine.pack(cached), complete = true), targetSourceOffset)
+                publish(index, chapter, paginatedFor(key, cached), targetSourceOffset)
                 scheduleSave()
                 return
             }
@@ -470,11 +486,13 @@ class ReaderViewModel private constructor(
                 }
                 if (token != loadToken) return@launch
                 layoutCache.put(key, full)
+                val fullPaginated = Paginated(full, engine.pack(full), complete = true)
+                paginatedCache.put(key, fullPaginated)
                 val keepSource = if (publishedPrefix) _state.value.currentSourceOffset() else targetSourceOffset
                 publish(
                     index = index,
                     chapter = chapter,
-                    paginated = Paginated(full, engine.pack(full), complete = true),
+                    paginated = fullPaginated,
                     targetSourceOffset = keepSource,
                     bumpJumpVersion = !publishedPrefix,
                 )
@@ -545,7 +563,7 @@ class ReaderViewModel private constructor(
         if (_state.value.settings.flipMode == FlipMode.SCROLL) {
             ensureScrollWindow(index)
         } else {
-            maybePrefetchNext()
+            maybePrefetchAdjacent()
         }
     }
 
@@ -663,45 +681,112 @@ class ReaderViewModel private constructor(
     private suspend fun loadText(chapter: Chapter): String =
         preview?.loadChapter?.invoke(chapter) ?: container.contentSource.load(chapter)
 
+    private fun paginatedFor(key: String, layout: ChapterLayout): Paginated =
+        paginatedCache[key]?.takeIf { it.chapter === layout }
+            ?: Paginated(layout, engine.pack(layout), complete = true).also { paginatedCache.put(key, it) }
+
+    private fun cancelPrefetchJobs() {
+        nextPrefetchJob?.cancel()
+        nextPrefetchJob = null
+        prevPrefetchJob?.cancel()
+        prevPrefetchJob = null
+        nextPrefetchAttemptedKey = null
+        prevPrefetchAttemptedKey = null
+    }
+
     /**
-     * 不再一进章节就预排下一章：大章节的 StaticLayout 很占内存，只有读到章末附近才预取。
-     * 分页模式看剩余页数，滚动模式看是否已滚过 80%。
+     * 同步获取当前页在指定方向上的相邻页快照，供覆盖/滑动跟手拖拽使用。
+     * 同章直接取页；跨章仅命中内存排版缓存时返回，不触发阻塞 I/O。
      */
-    private fun maybePrefetchNext() {
+    fun peekAdjacentPage(forward: Boolean): PageSnapshot? {
+        val current = _state.value
+        val paginated = current.paginated ?: return null
+        if (current.settings.flipMode == FlipMode.SCROLL) return null
+        if (forward) {
+            if (current.pageIndex + 1 < paginated.pageCount) {
+                return PageSnapshot(paginated, current.pageIndex + 1)
+            }
+            val nextChapter = current.chapters.getOrNull(current.chapterIndex + 1) ?: return null
+            if (viewportWidth <= 0) return null
+            val key = cacheKey(nextChapter.ordinal, current.settings)
+            val cached = layoutCache[key] ?: return null
+            val nextPaginated = paginatedFor(key, cached)
+            return if (nextPaginated.pageCount > 0) PageSnapshot(nextPaginated, 0) else null
+        } else {
+            if (current.pageIndex > 0) {
+                return PageSnapshot(paginated, current.pageIndex - 1)
+            }
+            val prevChapter = current.chapters.getOrNull(current.chapterIndex - 1) ?: return null
+            if (viewportWidth <= 0) return null
+            val key = cacheKey(prevChapter.ordinal, current.settings)
+            val cached = layoutCache[key] ?: return null
+            val prevPaginated = paginatedFor(key, cached)
+            return if (prevPaginated.pageCount > 0) PageSnapshot(prevPaginated, prevPaginated.pageCount - 1) else null
+        }
+    }
+
+    /**
+     * 不再一进章节就预排全邻章：大章节的 StaticLayout 很占内存，只在接近章末/章首时按需预取。
+     * 分页模式章末最后 3 页预取下一章、章首前 2 页预取上一章；滚动模式过 80% 预取下一章。
+     */
+    private fun maybePrefetchAdjacent() {
         val current = _state.value
         val paginated = current.paginated ?: return
         if (!paginated.complete) return
-        val next = current.chapters.getOrNull(current.chapterIndex + 1) ?: return
+        val next = current.chapters.getOrNull(current.chapterIndex + 1)
         val nearEnd = if (current.settings.flipMode == FlipMode.SCROLL) {
             val chapterEnd = paginated.displayText.sourceOf(paginated.displayText.text.length)
             chapterEnd > 0 && current.scrollSourceOffset >= (chapterEnd * 0.8f).toInt()
         } else {
             current.pageIndex >= paginated.pageCount - 3
         }
-        if (nearEnd) prefetch(next, current.settings)
+        if (nearEnd && next != null) {
+            prefetchChapter(next, current.settings, forward = true)
+        }
+        if (current.settings.flipMode != FlipMode.SCROLL && current.pageIndex <= 1) {
+            val prev = current.chapters.getOrNull(current.chapterIndex - 1)
+            if (prev != null) {
+                prefetchChapter(prev, current.settings, forward = false)
+            }
+        }
     }
 
-    private fun prefetch(chapter: Chapter, settings: ReaderSettings) {
+    private fun prefetchChapter(chapter: Chapter, settings: ReaderSettings, forward: Boolean) {
         if (viewportWidth <= 0) return
         val key = cacheKey(chapter.ordinal, settings)
-        if (layoutCache[key] != null || prefetchAttemptedKey == key) return
-        prefetchAttemptedKey = key
-        prefetchJob = viewModelScope.launch {
+        val attempted = if (forward) nextPrefetchAttemptedKey else prevPrefetchAttemptedKey
+        if (layoutCache[key] != null || attempted == key) return
+        if (forward) {
+            nextPrefetchAttemptedKey = key
+            nextPrefetchJob?.cancel()
+        } else {
+            prevPrefetchAttemptedKey = key
+            prevPrefetchJob?.cancel()
+        }
+        val vw = viewportWidth
+        val vh = viewportHeight
+        val d = density
+        val sd = scaledDensity
+        val job = viewModelScope.launch {
             try {
                 val text = withContext(Dispatchers.IO) { loadText(chapter) }
                 val layout = withContext(Dispatchers.Default) {
                     engine.layout(
-                        text, settings, viewportWidth, viewportHeight, density, scaledDensity, typeface(settings),
+                        text, settings, vw, vh, d, sd, typeface(settings),
                         title = chapter.title,
                     )
                 }
-                if (key == cacheKey(chapter.ordinal, _state.value.settings)) layoutCache.put(key, layout)
+                if (key == cacheKey(chapter.ordinal, _state.value.settings)) {
+                    layoutCache.put(key, layout)
+                    paginatedCache.put(key, Paginated(layout, engine.pack(layout), complete = true))
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
-                // 预取失败不影响当前阅读，真正翻到下一章时会重试并展示错误
+                // 预取失败不影响当前阅读，真正翻到邻章时会重试并展示错误
             }
         }
+        if (forward) nextPrefetchJob = job else prevPrefetchJob = job
     }
 
     // ------------------------------------------------------------ 翻页
@@ -733,12 +818,20 @@ class ReaderViewModel private constructor(
             // 滚动模式没有「页」的概念：滚到底就是下一章
             !scrolling && current.pageIndex < paginated.pageCount - 1 -> {
                 val page = paginated.pages[current.pageIndex + 1]
-                _state.update { it.copy(pageIndex = page.index, pageSourceOffset = page.startSource, boundaryHint = null) }
-                maybePrefetchNext()
+                _state.update {
+                    it.copy(
+                        pageIndex = page.index,
+                        pageSourceOffset = page.startSource,
+                        boundaryHint = null,
+                        jumpOrigin = null,
+                    )
+                }
+                maybePrefetchAdjacent()
                 scheduleSave()
                 true
             }
             current.chapterIndex < current.chapters.lastIndex -> {
+                _state.update { it.copy(jumpOrigin = null) }
                 // 进度由 loadChapter 排完版后落库：这里立刻存会把「上一章」写进去
                 loadChapter(current.chapterIndex + 1, 0)
                 true
@@ -759,11 +852,20 @@ class ReaderViewModel private constructor(
             // 滚动模式的 pageIndex 不跟随滚动，不能拿它判断是否在章首
             !scrolling && current.pageIndex > 0 -> {
                 val page = paginated.pages[current.pageIndex - 1]
-                _state.update { it.copy(pageIndex = page.index, pageSourceOffset = page.startSource, boundaryHint = null) }
+                _state.update {
+                    it.copy(
+                        pageIndex = page.index,
+                        pageSourceOffset = page.startSource,
+                        boundaryHint = null,
+                        jumpOrigin = null,
+                    )
+                }
+                maybePrefetchAdjacent()
                 scheduleSave()
                 true
             }
             current.chapterIndex > 0 -> {
+                _state.update { it.copy(jumpOrigin = null) }
                 loadChapter(current.chapterIndex - 1, LAST_PAGE_OFFSET)
                 true
             }
@@ -778,12 +880,133 @@ class ReaderViewModel private constructor(
         if (_state.value.boundaryHint != null) _state.update { it.copy(boundaryHint = null) }
     }
 
-    fun jumpToChapter(ordinal: Int) {
+    fun jumpToChapter(
+        ordinal: Int,
+        recordUndo: Boolean = false,
+        showFloatingUndo: Boolean = false,
+        preserveOrigin: Boolean = false,
+    ) {
+        val current = _state.value
+        if (ordinal !in current.chapters.indices) return
+        if (ordinal == current.chapterIndex && current.paginated != null && current.currentSourceOffset() == 0) {
+            _state.update { it.copy(tocOpen = false) }
+            return
+        }
+        val nextOrigin = resolveJumpOrigin(
+            current = current,
+            recordUndo = recordUndo,
+            showFloatingUndo = showFloatingUndo,
+            preserveOrigin = preserveOrigin,
+        )
         // 进度由 loadChapter 排完版后落库；这里立刻存的话写的还是跳之前的章节
         explicitJumpApplied = true
         pendingSourceOffset = 0
-        _state.update { it.copy(tocOpen = false, chapterIndex = ordinal) }
+        _state.update { it.copy(tocOpen = false, chapterIndex = ordinal, jumpOrigin = nextOrigin) }
         loadChapter(ordinal, 0)
+    }
+
+    /** 单章书籍分页模式按页跳转（供底部滑块退化为章内页进度时使用）。 */
+    fun jumpToPage(
+        pageIndex: Int,
+        recordUndo: Boolean = true,
+        preserveOrigin: Boolean = true,
+    ) {
+        val current = _state.value
+        val paginated = current.paginated ?: return
+        if (current.settings.flipMode == FlipMode.SCROLL || paginated.pageCount <= 0) return
+        val targetIndex = pageIndex.coerceIn(0, paginated.pageCount - 1)
+        if (targetIndex == current.pageIndex) return
+        val targetPage = paginated.pages[targetIndex]
+        val nextOrigin = resolveJumpOrigin(
+            current = current,
+            recordUndo = recordUndo,
+            showFloatingUndo = false,
+            preserveOrigin = preserveOrigin,
+        )
+        _state.update {
+            it.copy(
+                pageIndex = targetPage.index,
+                pageSourceOffset = targetPage.startSource,
+                boundaryHint = null,
+                jumpOrigin = nextOrigin,
+            )
+        }
+        maybePrefetchAdjacent()
+        scheduleSave()
+    }
+
+    /** 一步撤回上一次显式跳转，精确回到原章节与原字符偏移。 */
+    fun undoJump() {
+        val current = _state.value
+        val origin = current.jumpOrigin ?: return
+        if (origin.chapterIndex !in current.chapters.indices) {
+            _state.update { it.copy(jumpOrigin = null) }
+            return
+        }
+        val paginated = current.paginated
+        if (
+            origin.chapterIndex == current.chapterIndex &&
+            paginated != null &&
+            current.settings.flipMode != FlipMode.SCROLL
+        ) {
+            val resolvedPage = PageBreaker.pageOfSource(paginated.pages, origin.sourceOffset)
+            val clampedOffset = origin.sourceOffset.coerceIn(
+                0,
+                paginated.displayText.sourceOf(paginated.displayText.text.length),
+            )
+            _state.update {
+                it.copy(
+                    pageIndex = resolvedPage,
+                    pageSourceOffset = clampedOffset,
+                    jumpOrigin = null,
+                    boundaryHint = null,
+                )
+            }
+            maybePrefetchAdjacent()
+            scheduleSave()
+            return
+        }
+        explicitJumpApplied = true
+        pendingSourceOffset = origin.sourceOffset
+        _state.update {
+            it.copy(
+                tocOpen = false,
+                chapterIndex = origin.chapterIndex,
+                jumpOrigin = null,
+                boundaryHint = null,
+            )
+        }
+        loadChapter(origin.chapterIndex, origin.sourceOffset)
+    }
+
+    /** 收起目录跳转后的自动淡出悬浮撤回条。 */
+    fun clearFloatingUndo() {
+        val origin = _state.value.jumpOrigin ?: return
+        if (origin.showFloatingUndo) {
+            _state.update { it.copy(jumpOrigin = origin.copy(showFloatingUndo = false)) }
+        }
+    }
+
+    private fun resolveJumpOrigin(
+        current: ReaderUiState,
+        recordUndo: Boolean,
+        showFloatingUndo: Boolean,
+        preserveOrigin: Boolean,
+    ): JumpOrigin? {
+        if (!recordUndo) return null
+        if (preserveOrigin && current.jumpOrigin != null) {
+            return current.jumpOrigin.copy(showFloatingUndo = showFloatingUndo)
+        }
+        if (current.paginated == null) return null
+        val title = current.chapterTitle.ifBlank {
+            current.chapters.getOrNull(current.chapterIndex)?.title.orEmpty()
+        }
+        return JumpOrigin(
+            chapterIndex = current.chapterIndex,
+            sourceOffset = current.currentSourceOffset(),
+            chapterTitle = title,
+            showFloatingUndo = showFloatingUndo,
+        )
     }
 
     /** 从头阅读：回到第一章首页。 */
@@ -866,6 +1089,8 @@ class ReaderViewModel private constructor(
 
     fun togglePageInfo() = updateSettings { it.copy(pageInfo = !it.pageInfo) }
 
+    fun toggleFullscreen() = updateSettings { it.copy(fullscreen = !it.fullscreen) }
+
     // ------------------------------------------------------------ 进度
 
     private fun scheduleSave(immediate: Boolean = false) {
@@ -929,6 +1154,7 @@ class ReaderViewModel private constructor(
                 scrollChapterErrors = it.scrollChapterErrors.filterKeys { k -> k in keepRange },
                 boundaryHint = null,
                 chapterError = null,
+                jumpOrigin = null,
             )
         }
         val iter = adjacentJobs.entries.iterator()

@@ -55,6 +55,7 @@ class SettingsStoreTest {
                 flipMode = FlipMode.SLIDE,
                 volumeKeyFlip = false,
                 indentChars = 1,
+                fullscreen = true,
             )
         }
 
@@ -65,6 +66,7 @@ class SettingsStoreTest {
         assertEquals(FlipMode.SLIDE, settings.flipMode)
         assertFalse(settings.volumeKeyFlip)
         assertEquals(1, settings.indentChars)
+        assertTrue(settings.fullscreen)
     }
 
     @Test
@@ -72,6 +74,7 @@ class SettingsStoreTest {
         val settings = SettingsStore(context).readerSettings.first()
         assertEquals(ReaderTheme.PAPER, settings.theme)
         assertEquals(FlipMode.COVER, settings.flipMode)
+        assertFalse(settings.fullscreen)
         assertTrue(settings.fontSizeSp in 14f..30f)
     }
 

@@ -51,6 +51,8 @@ data class ReaderSettings(
     val keepScreenOn: Boolean = true,
     /** 是否显示页眉（章节名）与页脚（时间 / 电量 / 页码）。只影响可视区域高度，不进缓存 key。 */
     val pageInfo: Boolean = true,
+    /** 是否启用沉浸全屏（隐藏系统状态栏与导航栏）。只影响可视区域高度，不进缓存 key。 */
+    val fullscreen: Boolean = false,
     val font: ReaderFont = ReaderFont.SONG,
     val lastLight: ReaderTheme = ReaderTheme.PAPER,
 ) {

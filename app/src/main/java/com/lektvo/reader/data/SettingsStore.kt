@@ -78,6 +78,7 @@ class SettingsStore(private val context: Context) {
             brightness = prefs[brightnessKey] ?: -1f,
             keepScreenOn = prefs[keepScreenOnKey] ?: true,
             pageInfo = prefs[pageInfoKey] ?: true,
+            fullscreen = prefs[fullscreenKey] ?: false,
         )
     }
 
@@ -98,6 +99,7 @@ class SettingsStore(private val context: Context) {
             prefs[brightnessKey] = next.brightness
             prefs[keepScreenOnKey] = next.keepScreenOn
             prefs[pageInfoKey] = next.pageInfo
+            prefs[fullscreenKey] = next.fullscreen
         }
     }
 
@@ -185,6 +187,7 @@ class SettingsStore(private val context: Context) {
         val brightnessKey = floatPreferencesKey("reader_brightness")
         val keepScreenOnKey = booleanPreferencesKey("reader_keep_screen_on")
         val pageInfoKey = booleanPreferencesKey("reader_page_info")
+        val fullscreenKey = booleanPreferencesKey("reader_fullscreen")
         val nurtureScheduledCheckKey = booleanPreferencesKey("nurture_scheduled_check")
         val assistantEnabledKey = booleanPreferencesKey("assistant_enabled")
         val assistantConfirmedKey = booleanPreferencesKey("assistant_confirmed")

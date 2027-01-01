@@ -82,12 +82,15 @@ import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import com.lektvo.reader.domain.memory.memoryKey
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -218,7 +221,13 @@ fun ReaderScreen(
     var selection by remember(chapter, layout?.fingerprint) { mutableStateOf<TextRange?>(null) }
     var selectionPage by remember(chapter, layout?.fingerprint) { mutableStateOf<Int?>(null) }
     var pageDragging by remember { mutableStateOf(false) }
-    LaunchedEffect(selection == null) { if (selection == null) selectionPage = null }
+    LaunchedEffect(selection == null) {
+        if (selection == null) {
+            selectionPage = null
+        } else {
+            snackbar.currentSnackbarData?.dismiss()
+        }
+    }
     var editor by remember { mutableStateOf<ReadingMemoryEntity?>(null) }
     var pendingEditor by remember { mutableStateOf<String?>(null) }
     var askToAdd by remember { mutableStateOf(false) }
@@ -771,6 +780,8 @@ fun ReaderScreen(
             onUndoJump = viewModel::undoJump,
             onHide = viewModel::hideControls,
             onReunion = if (reunion.isNotEmpty() && !stampInMargin) ({ viewModel.hideControls(); reunionOpen = true }) else null,
+            onRecap = if (state.previewTitle == null) onRecap?.let { open -> { viewModel.hideControls(); open() } } else null,
+            onMemory = if (state.previewTitle == null) ({ viewModel.hideControls(); bookOpen = true }) else null,
         )
 
         val floatingUndo = state.jumpOrigin?.takeIf {
@@ -836,6 +847,7 @@ fun ReaderScreen(
             TocOverlay(
                 state = state,
                 palette = palette,
+                memory = memory,
                 onPick = { ordinal ->
                     viewModel.jumpToChapter(
                         ordinal = ordinal,
@@ -949,7 +961,19 @@ fun ReaderScreen(
         }
         if (reunionOpen) MemoryReunion(reunion, state.chapters, state.chapterIndex, memory, { reunionOpen = false }, { openPassage(it) })
         passage?.let { opened ->
-            MemoryPassage(opened, memory, "回到" + state.chapterTitle, { passage = null }) { target, offset ->
+            val returnText = "回到第 ${state.chapterIndex + 1} 章"
+            MemoryPassage(
+                initial = opened,
+                memory = memory,
+                returnLabel = returnText,
+                close = {
+                    passage = null
+                    search = false
+                    selection = null
+                },
+                bookTitle = state.book?.title ?: state.previewTitle,
+                allowCommit = opened.round == (state.book?.currentRound ?: 1),
+            ) { target, offset ->
                 viewModel.resumePassage(target, offset)
                 passage = null
                 search = false
@@ -1325,38 +1349,15 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPage(
     clipRect(left = left, top = top, right = right, bottom = bottom) {
         translate(left = left, top = top - page.top) {
             drawIntoCanvas { canvas ->
-                paginated.chapter.drawSelection(canvas.nativeCanvas, selection)
+                paginated.chapter.drawSelection(canvas.nativeCanvas, selection, isDark = palette.isDark)
                 paginated.drawChapter(canvas.nativeCanvas)
             }
         }
     }
 }
 
-// Canvas 绘制总在主线程执行，复用 Paint 避免翻页动画期间逐帧分配。
-private val chapterSealStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-    color = 0xffb85442.toInt()
-    strokeWidth = .7f
-    textAlign = android.graphics.Paint.Align.CENTER
-}
-private val chapterSealTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-    color = android.graphics.Color.WHITE
-    textSize = 13f
-    textAlign = android.graphics.Paint.Align.CENTER
-}
-
 private fun Paginated.drawChapter(canvas: android.graphics.Canvas) {
     layout.draw(canvas)
-    val center = chapter.sealCenter ?: return
-    val unit = chapter.density
-    val x = contentWidth / 2f
-    canvas.save()
-    canvas.translate(x, center)
-    canvas.scale(unit, unit)
-    canvas.drawLine(-62f, 0f, -19f, 0f, chapterSealStrokePaint)
-    canvas.drawLine(19f, 0f, 62f, 0f, chapterSealStrokePaint)
-    canvas.drawRoundRect(-9f, -9f, 9f, 9f, 2f, 2f, chapterSealStrokePaint)
-    canvas.drawText("卷", 0f, 5f, chapterSealTextPaint)
-    canvas.restore()
 }
 
 @Composable
@@ -1464,6 +1465,7 @@ private fun ScrollReader(
                     (targetPaginated.layout.getLineTop(line).toFloat() + topPaddingPx).toInt().coerceAtLeast(0)
                 }
             }
+            androidx.compose.runtime.withFrameNanos {}
             listState.scrollToItem(targetListIndex, offsetPx)
             restoredPosition = if (goToBottom) {
                 null
@@ -1486,6 +1488,7 @@ private fun ScrollReader(
                 val prevListIndex = currentWindowIndices.indexOf(prevIndex)
                 if (firstChapterKey == prevIndex && prevListIndex >= 0 && listState.firstVisibleItemScrollOffset < 100) {
                     val itemHeight = topPaddingPx + prevPaginated!!.layoutHeight + chapterGapPx
+                    androidx.compose.runtime.withFrameNanos {}
                     listState.scrollToItem(prevListIndex, (itemHeight - viewportPx).toInt().coerceAtLeast(0))
                 }
             }
@@ -1670,7 +1673,7 @@ private fun ScrollReader(
                                 if (visibleBottom > visibleTop) {
                                     clipRect(top = visibleTop, bottom = visibleBottom) {
                                         drawIntoCanvas { canvas ->
-                                            itemPaginated.chapter.drawSelection(canvas.nativeCanvas, itemSelection)
+                                            itemPaginated.chapter.drawSelection(canvas.nativeCanvas, itemSelection, isDark = palette.isDark)
                                             itemPaginated.drawChapter(canvas.nativeCanvas)
                                         }
                                     }
@@ -1772,6 +1775,8 @@ private fun ReaderControls(
     onUndoJump: () -> Unit,
     onHide: () -> Unit,
     onReunion: (() -> Unit)?,
+    onRecap: (() -> Unit)? = null,
+    onMemory: (() -> Unit)? = null,
 ) {
     val scrim = Color.Black.copy(alpha = if (palette.isDark) 0.5f else 0.3f)
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1799,7 +1804,15 @@ private fun ReaderControls(
             exit = slideOutVertically(tween(Motion.FAST)) { -it / 2 } + fadeOut(tween(Motion.FAST)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            ReaderTopBar(state, palette, onBack, Modifier.statusBarsPadding(), onAddPreview)
+            ReaderTopBar(
+                state = state,
+                palette = palette,
+                onBack = onBack,
+                modifier = Modifier.statusBarsPadding(),
+                onAddPreview = onAddPreview,
+                onRecap = onRecap,
+                onMemory = onMemory,
+            )
         }
 
         AnimatedVisibility(
@@ -1851,6 +1864,8 @@ private fun ReaderTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onAddPreview: (() -> Unit)? = null,
+    onRecap: (() -> Unit)? = null,
+    onMemory: (() -> Unit)? = null,
 ) {
     Surface(modifier = modifier, color = palette.surface) {
         Row(
@@ -1884,6 +1899,16 @@ private fun ReaderTopBar(
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall,
                 )
+            }
+            if (onRecap != null) {
+                IconButton(onClick = onRecap) {
+                    Icon(Icons.Outlined.History, contentDescription = "前情回顾", tint = palette.text)
+                }
+            }
+            if (onMemory != null) {
+                IconButton(onClick = onMemory) {
+                    Icon(Icons.Outlined.BookmarkBorder, contentDescription = "本书拾遗", tint = palette.text)
+                }
             }
             if (onAddPreview != null) {
                 TextButton(
@@ -2176,11 +2201,21 @@ private fun ReaderActionButton(
 private fun TocOverlay(
     state: ReaderUiState,
     palette: ReaderPalette,
+    memory: ReadingMemoryRepository,
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
+    val bookId = state.book?.id
+    val currentRound = state.book?.currentRound ?: 1
+    var verifiedReadKeys by remember(bookId, currentRound) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(bookId, currentRound, state.tocOpen) {
+        if (state.tocOpen && bookId != null) {
+            verifiedReadKeys = memory.validReadMetas(bookId, round = currentRound)
+                .mapTo(hashSetOf()) { it.chapter.memoryKey() }
+        }
+    }
     LaunchedEffect(query) {
         if (query.isBlank()) {
             debouncedQuery = ""
@@ -2307,6 +2342,7 @@ private fun TocOverlay(
                                         index = index,
                                         chapter = chapter,
                                         currentIndex = state.chapterIndex,
+                                        isRead = chapter.memoryKey() in verifiedReadKeys,
                                         palette = palette,
                                         onPick = onPick,
                                     )
@@ -2317,6 +2353,7 @@ private fun TocOverlay(
                                         index = index,
                                         chapter = chapter,
                                         currentIndex = state.chapterIndex,
+                                        isRead = chapter.memoryKey() in verifiedReadKeys,
                                         palette = palette,
                                         onPick = onPick,
                                     )
@@ -2361,14 +2398,26 @@ private fun TocChapterRow(
     index: Int,
     chapter: Chapter,
     currentIndex: Int,
+    isRead: Boolean,
     palette: ReaderPalette,
     onPick: (Int) -> Unit,
 ) {
     val current = index == currentIndex
+    val rowBg = if (current) palette.text else Color.Transparent
+    val numColor = when {
+        current -> palette.background.copy(alpha = 0.72f)
+        isRead -> palette.secondary.copy(alpha = 0.65f)
+        else -> palette.secondary
+    }
+    val titleColor = when {
+        current -> palette.background
+        isRead -> palette.text.copy(alpha = 0.48f)
+        else -> palette.text
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // 行高加大到 48dp 以上，减少误触相邻章节
+            .background(rowBg)
             .clickable { onPick(index) }
             .padding(horizontal = Spacing.xl, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2376,31 +2425,34 @@ private fun TocChapterRow(
         Text(
             text = "${index + 1}",
             style = MaterialTheme.typography.labelSmall,
-            color = if (current) palette.accent else palette.secondary,
+            color = numColor,
             modifier = Modifier.width(36.dp),
         )
         Text(
             text = chapter.title,
-            color = when {
-                current -> palette.accent
-                index < currentIndex -> palette.text.copy(alpha = 0.45f)
-                else -> palette.text
-            },
+            color = titleColor,
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (current) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = palette.accent.copy(alpha = 0.16f),
-            ) {
+        when {
+            current -> {
                 Text(
-                    "在读",
+                    text = "在读",
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.accent,
-                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = 2.dp),
+                    color = palette.background,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = Spacing.sm),
+                )
+            }
+            isRead -> {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "已读",
+                    tint = palette.secondary.copy(alpha = 0.65f),
+                    modifier = Modifier.padding(start = Spacing.sm).size(16.dp),
                 )
             }
         }

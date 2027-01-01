@@ -8,68 +8,70 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 private val LightColors = lightColorScheme(
-    primary = Sage40,
-    onPrimary = Color.White,
-    primaryContainer = SageContainerLight,
-    onPrimaryContainer = Color(0xFF12281E),
-    secondary = Clay,
-    onSecondary = Color.White,
+    primary = MonoInkLight,
+    onPrimary = MonoWhite,
+    primaryContainer = MonoSurfaceHighLight,
+    onPrimaryContainer = MonoInkLight,
+    secondary = EditionPoppy,
+    onSecondary = MonoInkLight,
     secondaryContainer = ClayContainerLight,
-    onSecondaryContainer = Color(0xFF3A2417),
-    background = PaperBackground,
-    onBackground = InkLight,
-    surface = PaperSurface,
-    onSurface = InkLight,
-    surfaceVariant = PaperSurfaceHigh,
-    onSurfaceVariant = InkMutedLight,
-    surfaceContainerLowest = PaperSurfaceLowest,
-    surfaceContainerLow = PaperSurfaceLow,
-    surfaceContainer = PaperSurfaceHigh,
-    surfaceContainerHigh = PaperSurfaceHigh,
-    surfaceContainerHighest = PaperSurfaceHighest,
-    outline = OutlineLight,
-    outlineVariant = OutlineVariantLight,
+    onSecondaryContainer = MonoInkLight,
+    background = MonoWhite,
+    onBackground = MonoInkLight,
+    surface = MonoWhite,
+    onSurface = MonoInkLight,
+    surfaceVariant = MonoSurfaceHighLight,
+    onSurfaceVariant = MonoInkMutedLight,
+    surfaceContainerLowest = MonoSurfaceLowestLight,
+    surfaceContainerLow = MonoSurfaceLowLight,
+    surfaceContainer = MonoSurfaceLight,
+    surfaceContainerHigh = MonoSurfaceHighLight,
+    surfaceContainerHighest = MonoSurfaceHighestLight,
+    outline = MonoOutlineLight,
+    outlineVariant = MonoDividerLight,
     error = ErrorLight,
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Sage80,
-    onPrimary = Color(0xFF0F281D),
-    primaryContainer = SageContainerDark,
-    onPrimaryContainer = Color(0xFFCDEBD9),
-    secondary = Color(0xFFE0B79B),
-    onSecondary = Color(0xFF2A1A10),
+    primary = MonoInkDark,
+    onPrimary = MonoInkLight,
+    primaryContainer = MonoSurfaceHighDark,
+    onPrimaryContainer = MonoInkDark,
+    secondary = EditionPoppyDark,
+    onSecondary = MonoInkLight,
     secondaryContainer = ClayContainerDark,
-    onSecondaryContainer = Color(0xFFF2DDCE),
-    background = NightBackground,
-    onBackground = InkDark,
-    surface = NightSurface,
-    onSurface = InkDark,
-    surfaceVariant = NightSurfaceHigh,
-    onSurfaceVariant = InkMutedDark,
-    surfaceContainerLowest = NightSurfaceLowest,
-    surfaceContainerLow = NightSurfaceLow,
-    surfaceContainer = NightSurface,
-    surfaceContainerHigh = NightSurfaceHigh,
-    surfaceContainerHighest = NightSurfaceHighest,
-    outline = OutlineDark,
-    outlineVariant = OutlineVariantDark,
+    onSecondaryContainer = MonoInkDark,
+    background = MonoBgDark,
+    onBackground = MonoInkDark,
+    surface = MonoBgDark,
+    onSurface = MonoInkDark,
+    surfaceVariant = MonoSurfaceHighDark,
+    onSurfaceVariant = MonoInkMutedDark,
+    surfaceContainerLowest = MonoSurfaceLowestDark,
+    surfaceContainerLow = MonoSurfaceLowDark,
+    surfaceContainer = MonoSurfaceDark,
+    surfaceContainerHigh = MonoSurfaceHighDark,
+    surfaceContainerHighest = MonoSurfaceHighestDark,
+    outline = MonoOutlineDark,
+    outlineVariant = MonoDividerDark,
     error = ErrorDark,
 )
 
 val LektvoShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp),
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp),
 )
 
 @Composable
@@ -81,12 +83,39 @@ fun LektvoTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
-            WindowCompat.getInsetsController(window, view).apply {
+            val activity = view.context as? Activity ?: return@SideEffect
+            WindowCompat.getInsetsController(activity.window, view).apply {
                 isAppearanceLightStatusBars = !darkTheme
                 isAppearanceLightNavigationBars = !darkTheme
             }
         }
     }
     MaterialTheme(colorScheme = colorScheme, typography = LektvoTypography, shapes = LektvoShapes, content = content)
+}
+
+/**
+ * 供带彩色通栏（如书架续读区、书籍详情顶部）的页面按实际顶栏底色动态调整状态栏图标对比度，
+ * 离开页面或收起通栏时自动恢复主题默认对比度。
+ */
+@Composable
+fun SystemBarContrast(
+    statusBarBackground: Color,
+    navigationBarBackground: Color = MaterialTheme.colorScheme.background,
+) {
+    val view = LocalView.current
+    val defaultLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val lightStatus = statusBarBackground.luminance() > 0.42f
+    val lightNav = navigationBarBackground.luminance() > 0.42f
+    if (!view.isInEditMode) {
+        DisposableEffect(view, lightStatus, lightNav, defaultLight) {
+            val activity = view.context as? Activity
+            val controller = activity?.let { WindowCompat.getInsetsController(it.window, view) }
+            controller?.isAppearanceLightStatusBars = lightStatus
+            controller?.isAppearanceLightNavigationBars = lightNav
+            onDispose {
+                controller?.isAppearanceLightStatusBars = defaultLight
+                controller?.isAppearanceLightNavigationBars = defaultLight
+            }
+        }
+    }
 }

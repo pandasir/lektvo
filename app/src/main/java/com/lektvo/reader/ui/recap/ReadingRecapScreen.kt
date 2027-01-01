@@ -366,9 +366,32 @@ fun ReadingRecapScreen(
                         )
                     }
                 }
+                if (value.hasMissingRecent && value.segments.isNotEmpty()) {
+                    item {
+                        Text(
+                            "部分近期原文已修订或缓存缺失，以下仅展示仍可核实的已读片段。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 items(value.segments, key = { it.chapter.memoryKey() }) { segment ->
                     Surface(
-                        onClick = { onOpen(segment.chapter.bookId, segment.chapter.ordinal) },
+                        onClick = {
+                            scope.launch {
+                                lookbackNotice = null
+                                val opened = app.readingMemory.passage(
+                                    bookId = segment.chapter.bookId,
+                                    anchor = segment.toAnchor(),
+                                    round = segment.round,
+                                )
+                                if (opened != null) {
+                                    lookbackPassage = opened
+                                } else {
+                                    lookbackNotice = "该片段对应的原文已失效或未在当前已读范围内"
+                                }
+                            }
+                        },
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth(),
@@ -444,6 +467,7 @@ fun ReadingRecapScreen(
             memory = app.readingMemory,
             returnLabel = "返回前情回顾",
             close = { lookbackPassage = null },
+            bookTitle = bookTitle,
         ) { target, offset ->
             app.readingMemory.commitPosition(bookId, target, offset)
             lookbackPassage = null

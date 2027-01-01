@@ -1,53 +1,76 @@
 package com.lektvo.reader.ui.navigation
 
 import android.net.Uri
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import com.lektvo.reader.ui.common.icons.*
-import androidx.compose.material3.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import androidx.navigation.compose.currentBackStackEntryAsState
-import com.lektvo.reader.ui.rss.SubscriptionsScreen
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.lektvo.reader.ui.common.LocalAppContainer
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.toRoute
 import com.lektvo.reader.domain.source.SourceBook
+import com.lektvo.reader.domain.source.SourceKind
 import com.lektvo.reader.ui.bookshelf.BookshelfScreen
+import com.lektvo.reader.ui.common.LocalAppContainer
 import com.lektvo.reader.ui.common.containerViewModel
+import com.lektvo.reader.ui.common.icons.BookmarkBorder
+import com.lektvo.reader.ui.common.icons.LibraryBooks
 import com.lektvo.reader.ui.common.theme.Motion
 import com.lektvo.reader.ui.import.ImportScreen
+import com.lektvo.reader.ui.keepsake.KeepsakeScreen
+import com.lektvo.reader.ui.keepsake.MeScreen
+import com.lektvo.reader.ui.memory.GlobalMemoryScreen
 import com.lektvo.reader.ui.reader.ReaderScreen
 import com.lektvo.reader.ui.reader.ReaderViewModel
+import com.lektvo.reader.ui.recap.ReadingRecapScreen
 import com.lektvo.reader.ui.rss.RssArticleScreen
 import com.lektvo.reader.ui.rss.RssFeedScreen
+import com.lektvo.reader.ui.rss.SubscriptionsScreen
+import com.lektvo.reader.ui.settings.SettingsScreen
 import com.lektvo.reader.ui.source.BookCacheScreen
 import com.lektvo.reader.ui.source.SourceDebugScreen
 import com.lektvo.reader.ui.source.SourceImportScreen
 import com.lektvo.reader.ui.source.SourceListScreen
 import com.lektvo.reader.ui.source.SourceSearchScreen
-import com.lektvo.reader.ui.settings.SettingsScreen
-import com.lektvo.reader.ui.recap.ReadingRecapScreen
-import com.lektvo.reader.ui.memory.GlobalMemoryScreen
-import com.lektvo.reader.ui.keepsake.KeepsakeScreen
-import com.lektvo.reader.ui.keepsake.MeScreen
+import com.lektvo.reader.ui.source.SourceSearchViewModel
 import kotlinx.serialization.Serializable
 
 object Routes {
@@ -65,7 +88,9 @@ object Routes {
     const val READER = "reader/{bookId}"
     fun reader(bookId: String) = "reader/$bookId"
 
-    const val SOURCES = "sources"
+    const val SOURCES = "sources?kind={kind}"
+    fun sources(kind: SourceKind = SourceKind.BOOK): String = "sources?kind=${kind.name}"
+
     const val SOURCE_IMPORT = "source-import?link={link}"
     fun sourceImport(link: String? = null): String =
         if (link.isNullOrBlank()) "source-import" else "source-import?link=${Uri.encode(link)}"
@@ -103,6 +128,10 @@ fun LektvoNavHost() {
     val container = LocalAppContainer.current
     val legadoLink by container.legadoLink.collectAsStateWithLifecycle()
     val openBookId by container.openBookId.collectAsStateWithLifecycle()
+    // 搜书与订阅共享一级入口，在父层保存当前页签与滚动位置，避免切页丢失状态或重新搜书
+    var discoverTab by rememberSaveable { mutableIntStateOf(0) }
+    val searchListState = rememberLazyListState()
+    val rssListState = rememberLazyListState()
 
     // 一键导入链接：进入导入页并带上原始链接，消费后清空，避免返回时重复弹入
     LaunchedEffect(legadoLink) {
@@ -113,7 +142,7 @@ fun LektvoNavHost() {
         }
     }
 
-    // 养书达标通知点击跳转：直达对应书籍的前情回顾页
+    // 养书达标通知点击跳转：直达对应书籍的前情回顾页，仅消费一次
     LaunchedEffect(openBookId) {
         val bookId = openBookId
         if (bookId != null) {
@@ -123,15 +152,31 @@ fun LektvoNavHost() {
     }
 
     val entry by navController.currentBackStackEntryAsState()
-    val selected = entry?.destination?.route
+    val rawRoute = entry?.destination?.route
+    val selected = when (rawRoute) {
+        Routes.SUBSCRIPTIONS -> Routes.SOURCE_SEARCH
+        else -> rawRoute
+    }
+    val showBottomBar = rawRoute in destinations.keys || rawRoute == Routes.SUBSCRIPTIONS
+
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) { LektvoGraph(navController) }
-        if (selected in destinations.keys) {
+        Box(Modifier.weight(1f)) {
+            LektvoGraph(
+                navController = navController,
+                discoverTab = discoverTab,
+                onDiscoverTabChange = { discoverTab = it },
+                searchListState = searchListState,
+                rssListState = rssListState,
+            )
+        }
+        if (showBottomBar) {
             PaperNavigation(selected) { route ->
-                if (route != selected) navController.navigate(route) {
-                    popUpTo(Routes.SHELF) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
+                if (route != selected) {
+                    navController.navigate(route) {
+                        popUpTo(Routes.SHELF) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
                 }
             }
         }
@@ -147,21 +192,29 @@ private val destinations = linkedMapOf(
 
 @Composable
 private fun PaperNavigation(selected: String?, navigate: (String) -> Unit) {
-    Surface {
+    Surface(color = MaterialTheme.colorScheme.background) {
         Column(Modifier.navigationBarsPadding()) {
-            HorizontalDivider(thickness = 0.5.dp)
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth()) {
                 destinations.forEach { (route, item) ->
                     val active = route == selected
-                    val color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    val color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     Column(
-                        modifier = Modifier.weight(1f).selectable(active, role = Role.Tab) { navigate(route) }
-                            .padding(vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 56.dp)
+                            .selectable(active, role = Role.Tab) { navigate(route) }
+                            .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                     ) {
-                        Icon(item.second, null, tint = color)
-                        Text(item.first, color = color, style = MaterialTheme.typography.labelMedium)
+                        Icon(item.second, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+                        Text(
+                            text = item.first,
+                            color = color,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        )
                     }
                 }
             }
@@ -170,7 +223,17 @@ private fun PaperNavigation(selected: String?, navigate: (String) -> Unit) {
 }
 
 @Composable
-private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
+private fun LektvoGraph(
+    navController: androidx.navigation.NavHostController,
+    discoverTab: Int,
+    onDiscoverTabChange: (Int) -> Unit,
+    searchListState: LazyListState,
+    rssListState: LazyListState,
+) {
+    val sharedSearchVm: SourceSearchViewModel = containerViewModel(key = "shared-discover-search") {
+        SourceSearchViewModel(it)
+    }
+
     NavHost(
         navController = navController,
         startDestination = Routes.SHELF,
@@ -185,7 +248,7 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 onOpenRecap = { bookId -> navController.navigate(Routes.recap(bookId)) },
                 onImport = { navController.navigate(Routes.IMPORT) },
                 onDetails = { navController.navigate("details/$it") },
-                onOpenSources = { navController.navigate(Routes.SOURCES) },
+                onOpenSources = { navController.navigate(Routes.sources(SourceKind.BOOK)) },
             )
         }
         composable(Routes.IMPORT) {
@@ -196,13 +259,32 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                 onCancel = { navController.popBackStack() },
             )
         }
-        composable(Routes.SOURCES) {
+        composable(
+            route = Routes.SOURCES,
+            arguments = listOf(
+                navArgument("kind") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = SourceKind.BOOK.name
+                },
+            ),
+        ) { entry ->
+            val kindName = entry.arguments?.getString("kind")
+            val initialKind = SourceKind.entries.firstOrNull { it.name == kindName } ?: SourceKind.BOOK
             SourceListScreen(
+                initialKind = initialKind,
                 onBack = { navController.popBackStack() },
                 onImport = { navController.navigate(Routes.sourceImport()) },
                 onDebug = { sourceUrl, name -> navController.navigate(Routes.sourceDebug(sourceUrl, name)) },
                 onOpenFeed = { sourceUrl, name -> navController.navigate(Routes.rssFeed(sourceUrl, name)) },
-                onSearch = { navController.navigate(Routes.SOURCE_SEARCH) },
+                onSearch = {
+                    onDiscoverTabChange(0)
+                    navController.navigate(Routes.SOURCE_SEARCH) {
+                        popUpTo(Routes.SHELF) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
             )
         }
         composable(
@@ -237,24 +319,54 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
             )
         }
         composable(Routes.SOURCE_SEARCH) {
-            SourceSearchScreen(
-                onManage = { navController.navigate(Routes.SOURCES) },
-                onImport = { navController.navigate(Routes.sourceImport()) },
-                onOpenBook = { bookId ->
-                    navController.navigate(Routes.reader(bookId))
-                },
-                onPreviewBook = { hit ->
-                    navController.navigate(
-                        PreviewRoute(hit.sourceId, hit.book.bookUrl, hit.book.name, hit.book.author, hit.book.coverUrl, hit.book.intro),
-                    ) { launchSingleTop = true }
-                },
-                onOpenSubscriptions = { navController.navigate(Routes.SUBSCRIPTIONS) },
-            )
+            if (discoverTab == 1) {
+                SubscriptionsScreen(
+                    onManage = { navController.navigate(Routes.sources(SourceKind.RSS)) },
+                    onImport = { navController.navigate(Routes.sourceImport()) },
+                    onOpen = { url, name -> navController.navigate(Routes.rssFeed(url, name)) },
+                    onOpenSearch = { onDiscoverTabChange(0) },
+                    listState = rssListState,
+                )
+            } else {
+                SourceSearchScreen(
+                    onManage = { navController.navigate(Routes.sources(SourceKind.BOOK)) },
+                    onImport = { navController.navigate(Routes.sourceImport()) },
+                    onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
+                    onPreviewBook = { hit ->
+                        navController.navigate(
+                            PreviewRoute(
+                                hit.sourceId,
+                                hit.book.bookUrl,
+                                hit.book.name,
+                                hit.book.author,
+                                hit.book.coverUrl,
+                                hit.book.intro,
+                            ),
+                        ) { launchSingleTop = true }
+                    },
+                    onOpenSubscriptions = { onDiscoverTabChange(1) },
+                    viewModel = sharedSearchVm,
+                    listState = searchListState,
+                )
+            }
+        }
+        // 兼容升级前可能恢复的旧订阅路由：直接切入搜书一级入口下的「订阅」页签
+        composable(Routes.SUBSCRIPTIONS) {
+            LaunchedEffect(Unit) {
+                onDiscoverTabChange(1)
+                navController.navigate(Routes.SOURCE_SEARCH) {
+                    popUpTo(Routes.SUBSCRIPTIONS) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
         }
         composable<PreviewRoute> { entry ->
             val route = entry.toRoute<PreviewRoute>()
             val reader = containerViewModel { container ->
-                ReaderViewModel(container, SourceBook(route.sourceId, route.title, route.author, route.bookUrl, route.coverUrl, route.intro))
+                ReaderViewModel(
+                    container,
+                    SourceBook(route.sourceId, route.title, route.author, route.bookUrl, route.coverUrl, route.intro),
+                )
             }
             ReaderScreen(
                 viewModel = reader,
@@ -342,11 +454,24 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(
-                onSources = { navController.navigate(Routes.SOURCES) },
+                onSources = { navController.navigate(Routes.sources(SourceKind.BOOK)) },
+                onRssSources = { navController.navigate(Routes.sources(SourceKind.RSS)) },
+                onMemory = {
+                    navController.navigate(Routes.MEMORY) {
+                        popUpTo(Routes.SHELF) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
                 onBack = if (navController.previousBackStackEntry != null) ({ navController.popBackStack() }) else null,
             )
         }
-        composable(Routes.MEMORY) { GlobalMemoryScreen(onBack = { navController.navigate(Routes.SHELF) }, onOpenBook = { navController.navigate(Routes.reader(it)) }) }
+        composable(Routes.MEMORY) {
+            GlobalMemoryScreen(
+                onBack = { navController.navigate(Routes.SHELF) },
+                onOpenBook = { navController.navigate(Routes.reader(it)) },
+            )
+        }
         composable(Routes.RECAP, arguments = listOf(navArgument("bookId") { type = NavType.StringType })) { entry ->
             val id = entry.arguments?.getString("bookId").orEmpty()
             ReadingRecapScreen(
@@ -361,13 +486,6 @@ private fun LektvoGraph(navController: androidx.navigation.NavHostController) {
                     navController.navigate(Routes.reader(bookId))
                     navController.currentBackStackEntry?.savedStateHandle?.set("jump", chapter)
                 },
-            )
-        }
-        composable(Routes.SUBSCRIPTIONS) {
-            SubscriptionsScreen(
-                onManage = { navController.navigate(Routes.SOURCES) },
-                onImport = { navController.navigate(Routes.sourceImport()) },
-                onOpen = { url, name -> navController.navigate(Routes.rssFeed(url, name)) },
             )
         }
         composable(Routes.DETAIL) { entry ->

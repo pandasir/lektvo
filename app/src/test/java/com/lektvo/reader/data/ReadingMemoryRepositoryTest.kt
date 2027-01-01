@@ -263,7 +263,43 @@ class ReadingMemoryRepositoryTest {
         val recap = memory.recap("session-merge", now = 30_000L)
         assertNotNull(recap)
         assertEquals(text, recap!!.segments.single().text)
+        assertEquals(fp, recap.segments.single().fingerprint)
+        assertEquals(1, recap.round)
         assertEquals(listOf("clue-char"), recap.memories.map { it.id })
+        // Recap segment can open temporary lookback directly via toAnchor()
+        val opened = memory.passage("session-merge", recap.segments.single().toAnchor(), round = recap.round)
+        assertNotNull(opened)
+        assertEquals(1, opened!!.round)
+    }
+
+    @Test
+    fun oldRoundLookbackIsolatesAdjacentAndRejectsCommitPosition() = runTest {
+        val texts = listOf("第一章旧轮内容。", "第二章仅在二轮读过。")
+        val chapters = seed("multi-round", texts)
+        // Round 1 only read chapter 0
+        mark(chapters[0], texts[0])
+        val anchorR1 = memory.makeAnchor(chapters[0], chapterFingerprint(texts[0]), texts[0], TextRange(0, 3))
+
+        // Start Round 2 and read both chapter 0 & chapter 1
+        db.bookDao().updateCurrentRound("multi-round", 2)
+        mark(chapters[0], texts[0])
+        mark(chapters[1], texts[1])
+
+        // Opening Round 1 anchor preserves round = 1
+        val passageR1 = memory.passage("multi-round", anchorR1, round = 1)
+        assertNotNull(passageR1)
+        assertEquals(1, passageR1!!.round)
+        // Adjacent forward from Round 1 MUST NOT cross into Round 2's chapter 1!
+        assertNull(memory.adjacent(passageR1, forward = true))
+
+        // commitPosition from Round 1 MUST fail when active round is 2
+        var failed = false
+        try {
+            memory.commitPosition("multi-round", passageR1, 0)
+        } catch (_: IllegalStateException) {
+            failed = true
+        }
+        assertTrue("旧轮回看不得覆盖第二轮进度", failed)
     }
 
     private suspend fun mark(chapter: Chapter, text: String, range: TextRange = TextRange(0, text.length)) {

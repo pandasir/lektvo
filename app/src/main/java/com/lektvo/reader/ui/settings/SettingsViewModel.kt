@@ -8,6 +8,8 @@ import com.lektvo.reader.domain.assistant.AssistantAvailability
 import com.lektvo.reader.domain.assistant.AssistantConfig
 import com.lektvo.reader.domain.assistant.AssistantException
 import com.lektvo.reader.domain.assistant.AssistantProviderKind
+import com.lektvo.reader.domain.reader.ReaderSettings
+import com.lektvo.reader.domain.source.SourceKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +22,12 @@ import kotlinx.coroutines.withContext
 
 data class SettingsUiState(
     val appearance: AppearanceMode = AppearanceMode.SYSTEM,
+    val readerSettings: ReaderSettings = ReaderSettings(),
+    val bookSourceEnabled: Int = 0,
+    val bookSourceTotal: Int = 0,
+    val rssSourceEnabled: Int = 0,
+    val rssSourceTotal: Int = 0,
+    val nurtureScheduledCheck: Boolean = false,
     val bookCount: Int = 0,
     val storageBytes: Long = 0L,
     val freeBytes: Long = 0L,
@@ -48,6 +56,36 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             }
         }
         viewModelScope.launch {
+            container.settings.readerSettings.collect { settings ->
+                _state.update { it.copy(readerSettings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            container.settings.nurtureScheduledCheck.collect { enabled ->
+                _state.update { it.copy(nurtureScheduledCheck = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            container.sources.observeByKind(SourceKind.BOOK).collect { list ->
+                _state.update {
+                    it.copy(
+                        bookSourceTotal = list.size,
+                        bookSourceEnabled = list.count { s -> s.enabled },
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.sources.observeByKind(SourceKind.RSS).collect { list ->
+                _state.update {
+                    it.copy(
+                        rssSourceTotal = list.size,
+                        rssSourceEnabled = list.count { s -> s.enabled },
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             container.settings.assistantConfig.collect { config ->
                 _state.update {
                     it.copy(
@@ -73,6 +111,17 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setAppearance(mode: AppearanceMode) {
         viewModelScope.launch { container.settings.setAppearanceMode(mode) }
+    }
+
+    fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
+        viewModelScope.launch { container.settings.updateReaderSettings(transform) }
+    }
+
+    fun setNurtureScheduledCheck(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settings.setNurtureScheduledCheck(enabled)
+            runCatching { container.nurtureCoordinator.setScheduledCheckEnabled(enabled) }
+        }
     }
 
     private fun SettingsUiState.withStatus(
@@ -287,7 +336,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun readVersionName(): String = runCatching {
-        val context = container.appContext
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        val pm = container.appContext.packageManager
+        val info = pm.getPackageInfo(container.appContext.packageName, 0)
+        info.versionName.orEmpty()
     }.getOrDefault("")
 }

@@ -134,20 +134,15 @@ class PaginationEngine {
             -1
         }
 
-        val decoration = if (pageHeight > 260 * density && titleEnd > 0 && titleEnd < 70) 38f * density else 0f
+        // Edition + Mono 移除章首印章及其 38dp 装饰占位，仅以紧凑留白区分标题与正文
+        val titleExtra = if (pageHeight > 260 * density && titleEnd > 0 && titleEnd < 70) 8f * density else 0f
         val baseMetrics = Paint.FontMetricsInt().also { paint.getFontMetricsInt(it) }
         val spanned = SpannableString(display.text).apply {
             val extra = settings.paragraphSpacingDp * density
             if (titleEnd > 0) {
                 setSpan(RelativeSizeSpan(TITLE_SCALE), 0, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(StyleSpan(Typeface.BOLD), 0, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(
-                    AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER),
-                    0,
-                    titleEnd,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                )
-                val titleGap = (extra + decoration).toInt()
+                val titleGap = (extra + titleExtra).toInt()
                 if (titleGap > 0) {
                     setSpan(
                         ParagraphSpacingSpan(titleGap, baseMetrics.descent, baseMetrics.bottom),
@@ -194,9 +189,6 @@ class PaginationEngine {
             horizontalPaddingPx = settings.horizontalPaddingDp * density,
             verticalPaddingPx = settings.verticalPaddingDp * density,
             partial = partial,
-            sealCenter = if (decoration > 0) {
-                layout.getLineBottom(layout.getLineForOffset(titleEnd - 1)) - decoration * .65f
-            } else null,
             density = density,
             sourceText = chapterText,
             fingerprint = fingerprint,

@@ -28,6 +28,24 @@ data class RssUiState(
  *
  * 刷新失败只提示、不清空列表——这是「断网时还能看上次内容」的唯一实现。
  */
+/** 按订阅源 URL 记住上次选中的分类地址与各分类滚动位置，返回或切页签后恢复浏览位置（见 design.md Decision 6）。 */
+internal object RssBrowseCache {
+    private val selectedCategoryUrl = mutableMapOf<String, String>()
+    private val scrollPositions = mutableMapOf<String, Pair<Int, Int>>()
+
+    fun getCategoryUrl(sourceUrl: String): String? = selectedCategoryUrl[sourceUrl]
+    fun setCategoryUrl(sourceUrl: String, categoryUrl: String) {
+        selectedCategoryUrl[sourceUrl] = categoryUrl
+    }
+
+    fun getScroll(sourceUrl: String, categoryUrl: String): Pair<Int, Int> =
+        scrollPositions["$sourceUrl|$categoryUrl"] ?: (0 to 0)
+
+    fun setScroll(sourceUrl: String, categoryUrl: String, index: Int, offset: Int) {
+        scrollPositions["$sourceUrl|$categoryUrl"] = index to offset
+    }
+}
+
 class RssViewModel(
     private val container: AppContainer,
     private val sourceUrl: String,
@@ -44,7 +62,11 @@ class RssViewModel(
                 return@launch
             }
             val categories = container.rss.categories(source)
-            _state.update { it.copy(source = source, categories = categories) }
+            val savedUrl = RssBrowseCache.getCategoryUrl(sourceUrl)
+            val restoredIndex = if (savedUrl != null) {
+                categories.indexOfFirst { it.url == savedUrl }.takeIf { it >= 0 } ?: 0
+            } else 0
+            _state.update { it.copy(source = source, categories = categories, selectedCategory = restoredIndex) }
             observe(sourceUrl)
             refresh()
         }
@@ -62,6 +84,7 @@ class RssViewModel(
 
     fun selectCategory(index: Int) {
         if (index == _state.value.selectedCategory) return
+        _state.value.categories.getOrNull(index)?.url?.let { RssBrowseCache.setCategoryUrl(sourceUrl, it) }
         _state.update { it.copy(selectedCategory = index, articles = articles(index)) }
         refresh()
     }

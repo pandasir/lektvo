@@ -171,6 +171,9 @@ class CoverStore(
     /** 同步读取内存缓存，供 Compose 首次组合免闪烁展示。 */
     fun peekMemory(bookId: String): Bitmap? = bitmaps.get(CoverKey(bookId))
 
+    /** 同步读取已缓存的代表色（绝不触发网络回填或磁盘解码）。 */
+    fun peekCachedColor(bookId: String): Int? = sampledColors[CoverKey(bookId)]
+
     /** 检查磁盘是否已有封面（自定义封面或已缓存的网络封面）。 */
     fun hasLocalCover(bookId: String): Boolean {
         val file = files.coverFile(bookId)

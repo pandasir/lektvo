@@ -2,56 +2,81 @@ package com.lektvo.reader.ui.common.theme
 
 import androidx.compose.ui.graphics.Color
 
-// ---- 品牌色：松烟绿 + 朱砂色点缀（沿用原有语义，补充完整的 M3 色调） ----
-val Sage40 = Color(0xFF30594B)
-val Sage80 = Color(0xFFA9D4BB)
-val SageContainerLight = Color(0xFFD7E8DC)
-val SageContainerDark = Color(0xFF294638)
+// ---- Edition + Mono 中性界面色（见 redesign-edition-mono-ui/design.md） ----
+val MonoWhite = Color(0xFFFFFFFF)
+val MonoInkLight = Color(0xFF121214)
+val MonoInkMutedLight = Color(0xFF67676B)
+val MonoOutlineLight = Color(0xFFC8C8CE)
+val MonoDividerLight = Color(0xFFE5E5E8)
+val MonoSurfaceLowestLight = Color(0xFFFFFFFF)
+val MonoSurfaceLowLight = Color(0xFFF6F6F8)
+val MonoSurfaceLight = Color(0xFFF2F2F5)
+val MonoSurfaceHighLight = Color(0xFFEEEEF1)
+val MonoSurfaceHighestLight = Color(0xFFE5E5EA)
 
-val Clay = Color(0xFFB85442)
-val ClayContainerLight = Color(0xFFF2DDCE)
-val ClayContainerDark = Color(0xFF4A3529)
+val MonoBgDark = Color(0xFF0E0E10)
+val MonoSurfaceLowestDark = Color(0xFF0A0A0C)
+val MonoSurfaceLowDark = Color(0xFF161619)
+val MonoSurfaceDark = Color(0xFF19191D)
+val MonoSurfaceHighDark = Color(0xFF222227)
+val MonoSurfaceHighestDark = Color(0xFF2B2B32)
+val MonoInkDark = Color(0xFFF2F2F3)
+val MonoInkMutedDark = Color(0xFFA8A8AE)
+val MonoOutlineDark = Color(0xFF52525B)
+val MonoDividerDark = Color(0xFF26262C)
 
-// ---- 浅色：纸感 ----
-val PaperBackground = Color(0xFFF8F6F1)
-val PaperSurface = Color(0xFFFFFDF8)
-val PaperSurfaceLowest = Color(0xFFFFFFFF)
-val PaperSurfaceLow = Color(0xFFF2EEE4)
-val PaperSurfaceHigh = Color(0xFFE8E2D6)
-val PaperSurfaceHighest = Color(0xFFE2DCCE)
-val InkLight = Color(0xFF202C27)
-val InkMutedLight = Color(0xFF5B655E)
-val OutlineLight = Color(0xFFB6B2A5)
-val OutlineVariantLight = Color(0xFFDCD6C8)
+// 书色与局部点缀（仅用于书籍装帧、局部高亮与状态提示，不全局染色）
+val EditionPoppy = Color(0xFFFF593D)
+val EditionPoppyDark = Color(0xFFFF735C)
 
-// ---- 深色：墨绿夜幕 ----
-val NightBackground = Color(0xFF141715)
-val NightSurface = Color(0xFF191F1B)
-val NightSurfaceLowest = Color(0xFF0A0D0A)
-val NightSurfaceLow = Color(0xFF171E19)
-val NightSurfaceHigh = Color(0xFF222A24)
-val NightSurfaceHighest = Color(0xFF2A332C)
-val InkDark = Color(0xFFE4EBE5)
-val InkMutedDark = Color(0xFF9FA9A2)
-val OutlineDark = Color(0xFF6A736C)
-val OutlineVariantDark = Color(0xFF3A423C)
+// 兼容既有引用别名
+val Sage40 = MonoInkLight
+val Sage80 = MonoInkDark
+val SageContainerLight = MonoSurfaceHighLight
+val SageContainerDark = MonoSurfaceHighDark
 
-// 错误
-val ErrorLight = Color(0xFFB3261E)
-val ErrorDark = Color(0xFFF2B8B5)
+val Clay = EditionPoppy
+val ClayContainerLight = Color(0xFFFFE3DC)
+val ClayContainerDark = Color(0xFF3A231E)
 
-/** 书籍封面的可复现配色（按标题哈希取一组，供无封面时生成渐变封面）。 */
+val PaperBackground = MonoWhite
+val PaperSurface = MonoWhite
+val PaperSurfaceLowest = MonoSurfaceLowestLight
+val PaperSurfaceLow = MonoSurfaceLowLight
+val PaperSurfaceHigh = MonoSurfaceHighLight
+val PaperSurfaceHighest = MonoSurfaceHighestLight
+val InkLight = MonoInkLight
+val InkMutedLight = MonoInkMutedLight
+val OutlineLight = MonoOutlineLight
+val OutlineVariantLight = MonoDividerLight
+
+val NightBackground = MonoBgDark
+val NightSurface = MonoSurfaceDark
+val NightSurfaceLowest = MonoSurfaceLowestDark
+val NightSurfaceLow = MonoSurfaceLowDark
+val NightSurfaceHigh = MonoSurfaceHighDark
+val NightSurfaceHighest = MonoSurfaceHighestDark
+val InkDark = MonoInkDark
+val InkMutedDark = MonoInkMutedDark
+val OutlineDark = MonoOutlineDark
+val OutlineVariantDark = MonoDividerDark
+
+// 错误色
+val ErrorLight = Color(0xFFD93025)
+val ErrorDark = Color(0xFFF28B82)
+
+/** 书籍封面的可复现配色（兼容保留）。 */
 data class CoverPalette(val start: Color, val end: Color)
 
 val CoverPalettes = listOf(
-    CoverPalette(Color(0xFF5E8C74), Color(0xFF39604E)),
-    CoverPalette(Color(0xFFB07A5C), Color(0xFF7E4F38)),
-    CoverPalette(Color(0xFF6E7DA6), Color(0xFF464F73)),
-    CoverPalette(Color(0xFF9A7098), Color(0xFF63415F)),
-    CoverPalette(Color(0xFF5C8A8F), Color(0xFF375E63)),
-    CoverPalette(Color(0xFFA8925C), Color(0xFF77653A)),
-    CoverPalette(Color(0xFF8A6E7A), Color(0xFF5C4450)),
-    CoverPalette(Color(0xFF6F8C5C), Color(0xFF4A6339)),
+    CoverPalette(Color(0xFFFF593D), Color(0xFFD9442B)),
+    CoverPalette(Color(0xFF2454E8), Color(0xFF1A3EB8)),
+    CoverPalette(Color(0xFFC7EA46), Color(0xFFA9CC2E)),
+    CoverPalette(Color(0xFFB8A9F5), Color(0xFF9382DB)),
+    CoverPalette(Color(0xFFFFB238), Color(0xFFE0941F)),
+    CoverPalette(Color(0xFF0E4D45), Color(0xFF093630)),
+    CoverPalette(Color(0xFF2E7D6B), Color(0xFF1E594B)),
+    CoverPalette(Color(0xFF3A3A44), Color(0xFF222229)),
 )
 
 fun coverPaletteFor(title: String): CoverPalette {

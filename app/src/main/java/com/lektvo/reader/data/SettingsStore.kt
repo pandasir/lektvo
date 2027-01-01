@@ -72,7 +72,7 @@ class SettingsStore(private val context: Context) {
             horizontalPaddingDp = prefs[hPaddingKey] ?: defaults.horizontalPaddingDp,
             verticalPaddingDp = prefs[vPaddingKey] ?: defaults.verticalPaddingDp,
             indentChars = prefs[indentKey] ?: defaults.indentChars,
-            theme = ReaderTheme.entries.firstOrNull { it.name == prefs[themeKey] } ?: ReaderTheme.PAPER,
+            theme = ReaderTheme.entries.firstOrNull { it.name == prefs[themeKey] } ?: defaults.theme,
             flipMode = FlipMode.entries.firstOrNull { it.name == prefs[flipModeKey] } ?: FlipMode.COVER,
             volumeKeyFlip = prefs[volumeKeyFlipKey] ?: true,
             brightness = prefs[brightnessKey] ?: -1f,

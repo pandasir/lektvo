@@ -1,17 +1,23 @@
 package com.lektvo.reader.ui.reader
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,7 +27,10 @@ import com.lektvo.reader.data.db.TextAnchor
 import com.lektvo.reader.data.keywordList
 import com.lektvo.reader.domain.model.Chapter
 import com.lektvo.reader.domain.memory.memoryKey
+import com.lektvo.reader.ui.common.icons.MoreHoriz
 import com.lektvo.reader.ui.common.lektvoFilterChipColors
+import com.lektvo.reader.ui.common.theme.PaperSerif
+import com.lektvo.reader.ui.common.theme.Spacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -163,13 +172,22 @@ internal fun MemoryEditor(initial: ReadingMemoryEntity, close: () -> Unit, save:
 }
 
 @Composable
-internal fun MemorySearch(memory: ReadingMemoryRepository, chapter: Chapter, before: Int, initial: String,
-                          close: () -> Unit, open: (TextAnchor) -> Unit, addClue: () -> Unit) {
+internal fun MemorySearch(
+    memory: ReadingMemoryRepository,
+    chapter: Chapter,
+    before: Int,
+    initial: String,
+    close: () -> Unit,
+    open: (TextAnchor) -> Unit,
+    addClue: () -> Unit,
+) {
     var query by remember { mutableStateOf(initial) }
+    var showAll by rememberSaveable { mutableStateOf(false) }
     val matches = remember(query) { mutableStateListOf<ReadingMemoryRepository.Match>() }
     var incomplete by remember(query) { mutableStateOf(false) }
     var searching by remember(query) { mutableStateOf(query.isNotBlank()) }
     val records by remember(chapter.bookId) { memory.observe(chapter.bookId) }.collectAsStateWithLifecycle(emptyList())
+
     LaunchedEffect(query) {
         searching = query.isNotBlank()
         try {
@@ -185,47 +203,223 @@ internal fun MemorySearch(memory: ReadingMemoryRepository, chapter: Chapter, bef
             searching = false
         }
     }
-    MemoryDialog("回溯", close, expandHeight = matches.isNotEmpty()) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("回溯关键词") }, singleLine = true)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            (if (searching) "正在查找 · " else "") + "已核实 " + matches.size + " 处",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (incomplete) Text("仅统计本机可查片段", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!searching && matches.isEmpty()) {
-            Text(
-                "本轮已读正文中暂未找到更早的出现记录，可以先加入留意以便日后重逢提醒。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 16.dp),
-            )
-        } else {
-            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 380.dp)) {
-                if (matches.isNotEmpty()) {
-                    item { MatchRow("最近一次", matches.first(), open) }
-                    if (!searching) item { MatchRow("初次出现", matches.last(), open) }
+
+    if (!showAll) {
+        // 图 05 / 27：底部紧凑人物回溯浮页，保留上方原句可视区
+        Dialog(
+            onDismissRequest = close,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = Spacing.xl, vertical = Spacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = query.trim().ifBlank { "回溯" },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.width(Spacing.sm))
+                            Text(
+                                text = if (searching) "查找中 · 已核实 ${matches.size} 处" else "已读原文 · ${matches.size} 处",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = close) { Text("关闭") }
+                        }
+
+                        if (incomplete) {
+                            Text(
+                                text = "部分已读章节缓存缺失，仅统计本机可查片段",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                        if (!searching && matches.isEmpty()) {
+                            Text(
+                                text = "本轮已读正文中暂未找到更早的出处，可以先加入留意以便日后重逢提醒。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = Spacing.md),
+                            )
+                        } else if (matches.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                CompactMatchRow(label = "最近一次", match = matches.first(), open = open)
+                                if (!searching && matches.size > 1) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                    CompactMatchRow(label = "最早查到", match = matches.last(), open = open)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(Spacing.xs))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            OutlinedButton(
+                                onClick = addClue,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                            ) { Text("＋ 加入留意") }
+                            Button(
+                                onClick = { showAll = true },
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.weight(1.25f).heightIn(min = 46.dp),
+                            ) {
+                                Text(if (matches.isEmpty()) "修改关键词" else "查看全部 ${matches.size} 处")
+                            }
+                        }
+                    }
                 }
-                items(records.filter { note -> note.kind == "note" && matches.any { hit ->
-                    note.anchor.chapterKey == hit.anchor.chapterKey && note.anchor.fingerprint == hit.anchor.fingerprint &&
-                        note.anchor.start <= hit.anchor.start && note.anchor.endExclusive >= hit.anchor.endExclusive
-                } }, key = { it.id }) { note -> Text("眉批 · " + note.note, Modifier.padding(vertical = 8.dp)) }
-                if (matches.isNotEmpty()) item { Text("全部出现记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
-                items(matches) { match -> MatchRow(null, match, open) }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(onClick = addClue, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) { Text("加入留意") }
+    } else {
+        // 图 17：全部出处列表，支持改词、查看相关眉批与逐条回看
+        MemoryDialog("全部出处", close, expandHeight = true) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("回溯关键词") },
+                singleLine = true,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = (if (searching) "正在查找 · " else "") + "已核实 ${matches.size} 处",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { showAll = false }) { Text("收起概览") }
+            }
+            if (incomplete) {
+                Text(
+                    text = "仅统计本机可查片段",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!searching && matches.isEmpty()) {
+                Text(
+                    text = "本轮已读正文中暂未找到更早的出现记录，可以先加入留意以便日后重逢提醒。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                LazyColumn(Modifier.weight(1f)) {
+                    val relatedNotes = records.filter { note ->
+                        note.kind == "note" && matches.any { hit ->
+                            note.anchor.chapterKey == hit.anchor.chapterKey &&
+                                note.anchor.fingerprint == hit.anchor.fingerprint &&
+                                note.anchor.start <= hit.anchor.start &&
+                                note.anchor.endExclusive >= hit.anchor.endExclusive
+                        }
+                    }
+                    if (relatedNotes.isNotEmpty()) {
+                        items(relatedNotes, key = { it.id }) { note ->
+                            Text(
+                                text = "相关眉批 · ${note.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                        }
+                    }
+                    items(matches) { match ->
+                        CompactMatchRow(label = null, match = match, open = open)
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = addClue,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small,
+            ) { Text("＋ 加入留意") }
+        }
     }
 }
 
 @Composable
-private fun MatchRow(label: String?, match: ReadingMemoryRepository.Match, open: (TextAnchor) -> Unit) {
-    TextButton(onClick = { open(match.anchor) }) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(listOfNotNull(label, match.chapter.title).joinToString(" · "), style = MaterialTheme.typography.labelLarge)
-            Text(match.snippet)
+private fun CompactMatchRow(
+    label: String?,
+    match: ReadingMemoryRepository.Match,
+    open: (TextAnchor) -> Unit,
+) {
+    Surface(
+        onClick = { open(match.anchor) },
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!label.isNullOrBlank()) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Text(
+                    text = match.chapter.title.ifBlank { "第 ${match.chapter.ordinal + 1} 章" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                )
+                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                text = match.snippet.trim(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                maxLines = 2,
+            )
         }
     }
 }
@@ -384,16 +578,23 @@ internal fun MemoryReunion(records: List<ReadingMemoryEntity>, chapters: List<Ch
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MemoryPassage(initial: ReadingMemoryRepository.Passage, memory: ReadingMemoryRepository,
-                           returnLabel: String, close: () -> Unit,
-                           resume: suspend (ReadingMemoryRepository.Passage, Int) -> Unit) {
+internal fun MemoryPassage(
+    initial: ReadingMemoryRepository.Passage,
+    memory: ReadingMemoryRepository,
+    returnLabel: String,
+    close: () -> Unit,
+    bookTitle: String? = null,
+    allowCommit: Boolean = true,
+    resume: (suspend (ReadingMemoryRepository.Passage, Int) -> Unit)? = null,
+) {
     val stack = remember(initial) { mutableStateListOf(initial) }
     val current = stack.last()
     val scope = rememberCoroutineScope()
     var message by remember(current) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
     val paragraphs = remember(current) {
         val parts = mutableListOf<Pair<Int, String>>()
         var offset = current.range.start
@@ -405,43 +606,217 @@ internal fun MemoryPassage(initial: ReadingMemoryRepository.Passage, memory: Rea
     }
     val initialItem = remember(current) { paragraphs.indexOfLast { it.first <= current.offset }.coerceAtLeast(0) }
     val scroll = key(current) { rememberLazyListState(initialItem) }
-    MemoryDialog("正在回看", {
-        if (!busy) {
-            if (stack.size > 1) stack.removeAt(stack.lastIndex) else close()
-        }
-    }) {
-        Text(current.chapter.title, style = MaterialTheme.typography.titleMedium)
-        message?.let { Text(it) }
-        LazyColumn(Modifier.weight(1f), state = scroll) {
-            items(paragraphs) { (_, text) -> Text(text, Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodyLarge) }
-        }
-        FlowRow {
-            listOf(false, true).forEach { forward ->
-                TextButton(enabled = !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val adjacent = memory.adjacent(current, forward)
-                            if (adjacent == null) message = "遇到未读区间或原文缺失" else stack.add(adjacent)
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { message = "原文暂不可回看" }
-                        finally { busy = false }
-                    }
-                }) { Text(if (forward) "后一章" else "前一章") }
+
+    Dialog(
+        onDismissRequest = {
+            if (!busy) {
+                if (stack.size > 1) stack.removeAt(stack.lastIndex) else close()
             }
-            TextButton(enabled = !busy, onClick = close) { Text(returnLabel) }
-            TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    try {
-                        val index = scroll.firstVisibleItemIndex
-                        val offset = if (index == initialItem) current.offset else paragraphs[index].first
-                        resume(current, offset.coerceAtMost(current.range.end - 1))
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { message = "未能切换阅读位置，请重试" }
-                    finally { busy = false }
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                CenterAlignedTopAppBar(
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            enabled = !busy,
+                            onClick = {
+                                if (stack.size > 1) stack.removeAt(stack.lastIndex) else close()
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "正在回看",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    actions = {
+                        if (resume != null) {
+                            Box {
+                                IconButton(enabled = !busy, onClick = { moreOpen = true }) {
+                                    Icon(Icons.Outlined.MoreHoriz, contentDescription = "更多操作")
+                                }
+                                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (allowCommit) "从这里继续读" else "旧轮记录仅支持浏览",
+                                                color = if (allowCommit) MaterialTheme.colorScheme.onSurface
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                        enabled = allowCommit && !busy,
+                                        onClick = {
+                                            moreOpen = false
+                                            busy = true
+                                            scope.launch {
+                                                try {
+                                                    val index = scroll.firstVisibleItemIndex.coerceIn(0, paragraphs.lastIndex.coerceAtLeast(0))
+                                                    val offset = if (index == initialItem) current.offset else paragraphs[index].first
+                                                    resume(current, offset.coerceIn(current.range.start, (current.range.end - 1).coerceAtLeast(current.range.start)))
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: Exception) {
+                                                    message = "当前记录已失效或非活动轮次，未能切换阅读位置"
+                                                } finally {
+                                                    busy = false
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.xl),
+                    state = scroll,
+                    contentPadding = PaddingValues(vertical = Spacing.lg),
+                ) {
+                    item(key = "chapter-header") {
+                        val crumb = listOfNotNull(
+                            bookTitle?.takeIf { it.isNotBlank() },
+                            "第 ${current.chapter.ordinal + 1} 章",
+                        ).joinToString("  /  ")
+                        Text(
+                            text = crumb,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
+                        Text(
+                            text = current.chapter.title.ifBlank { "第 ${current.chapter.ordinal + 1} 章" },
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(Spacing.lg))
+                        message?.let { notice ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = Spacing.md),
+                            ) {
+                                Text(
+                                    text = notice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                                )
+                            }
+                        }
+                    }
+
+                    items(paragraphs.size, key = { idx -> "${current.chapter.ordinal}:$idx" }) { idx ->
+                        val (_, text) = paragraphs[idx]
+                        if (text.isNotBlank()) {
+                            val isAnchorLine = idx == initialItem
+                            val lineMod = if (isAnchorLine) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.extraSmall)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .padding(horizontal = Spacing.sm, vertical = 6.dp)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 5.dp)
+                            }
+                            Text(
+                                text = "\u3000\u3000${text.trimStart()}",
+                                fontFamily = PaperSerif,
+                                fontSize = 18.sp,
+                                lineHeight = 30.sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = lineMod,
+                            )
+                        }
+                    }
                 }
-            }) { Text("从这里继续读") }
+
+                // 底部上一章 / 下一章 与 主返回按钮（如「回到第 128 章」）
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = Spacing.xl, vertical = Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val prev = memory.adjacent(current, forward = false)
+                                        if (prev == null) message = "前面是未读区间或原文缺失，无法继续回看"
+                                        else stack.add(prev)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        message = "原文暂不可回看"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text("‹ 上一章") }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val next = memory.adjacent(current, forward = true)
+                                        if (next == null) message = "后面是未读区间、超出选区边界或原文缺失"
+                                        else stack.add(next)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        message = "原文暂不可回看"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text("下一章 ›") }
+                    }
+                    Button(
+                        enabled = !busy,
+                        onClick = close,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(returnLabel, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
         }
     }
 }

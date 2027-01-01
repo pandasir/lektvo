@@ -259,6 +259,7 @@ class ReadingMemoryCompletionTest {
         assertEquals(1, runBlocking { app.books.progress(id)?.chapterOrdinal })
         assertEquals(4, runBlocking { app.books.progress(id)?.charOffset })
         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.onNodeWithContentDescription("更多操作").performClick()
         press("从这里继续读")
         awaitLayout(original, 0)
         assertEquals(sourceText.indexOf("玉佩"), runBlocking { app.books.progress(id)?.charOffset })

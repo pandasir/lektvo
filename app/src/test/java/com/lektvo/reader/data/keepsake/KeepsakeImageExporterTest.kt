@@ -161,5 +161,33 @@ class KeepsakeImageExporterTest {
         } finally {
             bmp.recycle()
         }
+        // 预览与导出共享截断后的 displayReflection，同时原始 reflection 保留完整文本供继续编辑
+        assertNotNull(model.displayReflection)
+        assertTrue(model.displayReflection!!.endsWith("…"))
+        assertTrue(model.reflection!!.length > model.displayReflection!!.length)
+    }
+
+    @Test
+    fun missingHistoryFieldsAndLongTitleRenderCleanly() {
+        val sparse = sampleKeepsake.copy(
+            bookTitle = "这是一个非常非常长且包含副标题的测试长书名——用于验证自动换行不会裁切",
+            bookAuthor = null,
+            startedAt = null,
+            companionDays = null,
+            readingDurationMs = null,
+            chaptersRead = null,
+            annotationCount = 0,
+            clueCount = 0,
+            reflection = "",
+        )
+        val model = buildKeepsakeCardModel(sparse, hideReflection = false, zone = ZoneOffset.UTC)
+        assertTrue(model.metricFields.isEmpty())
+        val bmp = exporter.renderBitmap(model)
+        try {
+            assertEquals(1080, bmp.width)
+            assertTrue(bmp.height in 960..KeepsakeImageExporter.MAX_BITMAP_HEIGHT)
+        } finally {
+            bmp.recycle()
+        }
     }
 }

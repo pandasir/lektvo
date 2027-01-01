@@ -14,8 +14,9 @@ val LocalAppContainer = staticCompositionLocalOf<AppContainer> {
 
 @Composable
 inline fun <reified VM : ViewModel> containerViewModel(
+    key: String? = null,
     crossinline create: (AppContainer) -> VM,
 ): VM {
     val container = LocalAppContainer.current
-    return viewModel(factory = viewModelFactory { initializer { create(container) } })
+    return viewModel(key = key, factory = viewModelFactory { initializer { create(container) } })
 }

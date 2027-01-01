@@ -35,13 +35,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lektvo.reader.ui.common.theme.Spacing
 
-/** 统一的松烟绿 FilterChip 配色（避免默认 secondaryContainer 显示为褐色）。 */
+/** 统一的 Edition + Mono FilterChip 配色（选中态反色黑白对比）。 */
 @Composable
 fun lektvoFilterChipColors(): SelectableChipColors = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedContainerColor = MaterialTheme.colorScheme.primary,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+    selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimary,
 )
 
 /** 圆形图标按钮：柔和底色 + 图标，供顶栏、浮动工具栏使用。 */
@@ -95,10 +95,10 @@ fun <T> SegmentedPills(
     label: (T) -> String,
     modifier: Modifier = Modifier,
     fillWidth: Boolean = false,
-    container: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    selectedContainer: Color = MaterialTheme.colorScheme.primaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onSurface,
-    selectedContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    container: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    selectedContainer: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContentColor: Color = MaterialTheme.colorScheme.onPrimary,
 ) {
     Surface(
         modifier = modifier,

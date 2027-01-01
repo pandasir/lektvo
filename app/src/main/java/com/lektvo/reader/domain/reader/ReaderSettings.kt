@@ -7,10 +7,10 @@ package com.lektvo.reader.domain.reader
  */
 enum class ReaderTheme(val label: String, val textArgb: Int) {
     PAPER("羊皮纸", 0xFF2B2620.toInt()),
-    WHITE("纯白", 0xFF1A1A1A.toInt()),
+    WHITE("纯白", 0xFF141416.toInt()),
     GREEN("护眼", 0xFF22301F.toInt()),
     WARM_GRAY("暖灰", 0xFF2A2A28.toInt()),
-    NIGHT("松墨", 0xFFD8DFD8.toInt()),
+    NIGHT("夜间", 0xFFCBCBCD.toInt()),
     BLACK("纯黑", 0xFFB9BDB6.toInt()),
 }
 
@@ -43,7 +43,7 @@ data class ReaderSettings(
     val horizontalPaddingDp: Float = 24f,
     val verticalPaddingDp: Float = 16f,
     val indentChars: Int = 2,
-    val theme: ReaderTheme = ReaderTheme.PAPER,
+    val theme: ReaderTheme = ReaderTheme.WHITE,
     val flipMode: FlipMode = FlipMode.COVER,
     val volumeKeyFlip: Boolean = true,
     val brightness: Float = -1f,
@@ -54,7 +54,7 @@ data class ReaderSettings(
     /** 是否启用沉浸全屏（隐藏系统状态栏与导航栏）。只影响可视区域高度，不进缓存 key。 */
     val fullscreen: Boolean = false,
     val font: ReaderFont = ReaderFont.SONG,
-    val lastLight: ReaderTheme = ReaderTheme.PAPER,
+    val lastLight: ReaderTheme = ReaderTheme.WHITE,
 ) {
     val preset get() = LayoutPreset.entries.find { it.applyTo(this) == this }
 

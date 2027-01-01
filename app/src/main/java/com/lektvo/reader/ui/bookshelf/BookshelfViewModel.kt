@@ -60,6 +60,7 @@ data class ShelfCard(
     val chapterCount: Int = 0,
     val createdAt: Long = 0L,
     val lastOpenedAt: Long? = null,
+    val lastSessionEndedAt: Long? = null,
     val sourceFileName: String = "",
     val isRemote: Boolean = false,
     val cacheState: com.lektvo.reader.domain.model.BookCacheState = com.lektvo.reader.domain.model.BookCacheState.LOCAL,
@@ -111,6 +112,7 @@ object ShelfProjection {
         availableSources: Set<String> = emptySet(),
         nurturePlans: Map<String, BookNurturePlan> = emptyMap(),
         completedRounds: Map<String, Int> = emptyMap(),
+        lastSessions: Map<String, Long> = emptyMap(),
     ): List<ShelfCard> {
         val filtered = items.filter { item ->
             when (filter) {
@@ -129,7 +131,13 @@ object ShelfProjection {
             ShelfSort.TITLE -> filtered.sortedBy { it.book.title }
             ShelfSort.IMPORTED -> filtered.sortedByDescending { it.book.createdAt }
         }
-        return sorted.map { it.toCard(availableSources, completedRounds[it.book.id] ?: 0) }
+        return sorted.map {
+            it.toCard(
+                availableSources = availableSources,
+                completedRounds = completedRounds[it.book.id] ?: 0,
+                lastSessionEndedAt = lastSessions[it.book.id],
+            )
+        }
     }
 
     /** 各状态的数量，用于筛选胶囊上的角标。 */
@@ -148,16 +156,18 @@ object ShelfProjection {
         items: List<ShelfItem>,
         sources: Set<String> = emptySet(),
         completedRounds: Map<String, Int> = emptyMap(),
+        lastSessions: Map<String, Long> = emptyMap(),
     ) = items
         .filter { it.started && !it.finished }
         .sortedByDescending { it.book.lastOpenedAt ?: it.progress?.updatedAt }
-        .map { it.toCard(sources, completedRounds[it.book.id] ?: 0) }
+        .map { it.toCard(sources, completedRounds[it.book.id] ?: 0, lastSessions[it.book.id]) }
 
     fun chapterName(card: ShelfCard, title: String?) = title?.takeIf { it.isNotBlank() } ?: card.chapterLabel
 
     fun ShelfItem.toCard(
         availableSources: Set<String> = emptySet(),
         completedRounds: Int = 0,
+        lastSessionEndedAt: Long? = null,
     ): ShelfCard {
         val label = when {
             !started -> "未读"
@@ -182,6 +192,7 @@ object ShelfProjection {
             chapterCount = book.chapterCount,
             createdAt = book.createdAt,
             lastOpenedAt = book.lastOpenedAt,
+            lastSessionEndedAt = lastSessionEndedAt,
             sourceFileName = book.sourceFileName,
             isRemote = book.isRemote,
             cacheState = cacheStateOf(book, availableSources),
@@ -233,6 +244,9 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         card, repository.chapter(card.id, card.ordinal)?.title,
     )
 
+    suspend fun loadQuickRecap(bookId: String, round: Int): com.lektvo.reader.data.ReadingMemoryRepository.ReadingRecap? =
+        container.readingMemory.recap(bookId, round = round)
+
     private val selection = MutableStateFlow(Selection(false, emptySet()))
     private val confirmDeleteSelected = MutableStateFlow(false)
     private val nurtureRefreshing = MutableStateFlow(false)
@@ -280,22 +294,34 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
 
     private val completedRounds = container.readingKeepsake.observeCompletedRoundCounts()
 
+    private val lastSessions = container.readingMemory.observeLastReading()
+        .map { rows -> rows.associate { it.bookId to it.endedAt } }
+
+    private data class Meta(
+        val plans: Map<String, BookNurturePlan>,
+        val rounds: Map<String, Int>,
+        val sessions: Map<String, Long>,
+    )
+
     val state: StateFlow<BookshelfUiState> = combine(
         core,
         container.settings.shelfViewMode,
         searchActive,
         selection,
-        combine(nurturePlans, completedRounds) { plans, rounds -> plans to rounds },
-    ) { loaded, viewMode, searching, selectionState, (plans, rounds) ->
+        combine(nurturePlans, completedRounds, lastSessions, ::Meta),
+    ) { loaded, viewMode, searching, selectionState, meta ->
+        val plans = meta.plans
+        val rounds = meta.rounds
+        val sessions = meta.sessions
         val items = loaded.items
         val current = loaded.params
-        val projected = applyFilterAndSort(items, current.filter, current.sort, loaded.sources, plans, rounds)
+        val projected = ShelfProjection.project(items, current.filter, current.sort, loaded.sources, plans, rounds, sessions)
         val visibleIds = projected.mapTo(hashSetOf()) { it.id }
         val validSelected = selectionState.ids.filter { it in visibleIds }.toSet()
         val singleRemote = if (selectionState.active && validSelected.size == 1) {
             with(ShelfProjection) {
                 items.find { it.book.id == validSelected.first() && it.book.isRemote }
-                    ?.toCard(loaded.sources, rounds[validSelected.first()] ?: 0)
+                    ?.toCard(loaded.sources, rounds[validSelected.first()] ?: 0, sessions[validSelected.first()])
             }
         } else {
             null
@@ -310,7 +336,7 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
             loading = false,
             counts = ShelfProjection.counts(items, plans),
             totalBooks = items.size,
-            reading = ShelfProjection.reading(items, loaded.sources, rounds),
+            reading = ShelfProjection.reading(items, loaded.sources, rounds, sessions),
             selected = validSelected,
             selectionMode = selectionState.active,
             nurturePlans = plans,
@@ -321,15 +347,6 @@ class BookshelfViewModel(private val container: AppContainer) : ViewModel() {
         .combine(confirmDeleteSelected) { state, confirm -> state.copy(confirmDeleteSelected = confirm) }
         .combine(nurtureRefreshing) { state, refreshing -> state.copy(nurtureRefreshing = refreshing) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookshelfUiState())
-
-    private fun applyFilterAndSort(
-        items: List<ShelfItem>,
-        filter: ShelfFilter,
-        sort: ShelfSort,
-        availableSources: Set<String> = emptySet(),
-        nurturePlans: Map<String, BookNurturePlan> = emptyMap(),
-        completedRounds: Map<String, Int> = emptyMap(),
-    ): List<ShelfCard> = ShelfProjection.project(items, filter, sort, availableSources, nurturePlans, completedRounds)
 
     fun refreshNurturePlans() {
         val ids = state.value.nurturePlans.keys.toList()

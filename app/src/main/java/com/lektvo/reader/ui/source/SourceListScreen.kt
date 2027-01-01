@@ -68,7 +68,10 @@ fun SourceListScreen(
     onDebug: (sourceUrl: String, name: String) -> Unit,
     onOpenFeed: (sourceUrl: String, name: String) -> Unit = { _, _ -> },
     onSearch: () -> Unit = {},
-    viewModel: SourceListViewModel = containerViewModel { SourceListViewModel(it) },
+    initialKind: SourceKind = SourceKind.BOOK,
+    viewModel: SourceListViewModel = containerViewModel(key = "sources-${initialKind.name}") {
+        SourceListViewModel(it, initialKind)
+    },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 

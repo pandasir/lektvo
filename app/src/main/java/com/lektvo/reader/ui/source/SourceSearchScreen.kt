@@ -3,7 +3,9 @@ package com.lektvo.reader.ui.source
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -36,6 +38,7 @@ fun SourceSearchScreen(
     onOpenSubscriptions: () -> Unit = {},
     viewModel: SourceSearchViewModel = containerViewModel { SourceSearchViewModel(it) },
     sources: SourceListViewModel = containerViewModel { SourceListViewModel(it) },
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val sourceState by sources.state.collectAsStateWithLifecycle()
@@ -53,12 +56,18 @@ fun SourceSearchScreen(
     }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
-            Row(Modifier.heightIn(min = 76.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("搜书", Modifier.weight(1f), style = MaterialTheme.typography.displaySmall)
-                TextButton(onClick = onOpenSubscriptions) {
-                    Icon(Icons.Outlined.RssFeed, null, Modifier.size(18.dp))
-                    Text("订阅", Modifier.padding(start = 4.dp))
-                }
+            Row(Modifier.heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("搜书", style = MaterialTheme.typography.displaySmall)
+                Text(
+                    text = "订阅",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(start = 18.dp)
+                        .clickable(onClick = onOpenSubscriptions)
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                )
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = { showSources = true }) {
                     Icon(Icons.Outlined.Layers, null, Modifier.size(18.dp))
                     Text("书源", Modifier.padding(start = 4.dp))
@@ -71,7 +80,7 @@ fun SourceSearchScreen(
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
                 trailingIcon = { TextButton(onClick = submit) { Text("搜索") } })
             if (state.running) LinearProgressIndicator(progress = { state.progressPercent }, modifier = Modifier.fillMaxWidth())
-            LazyColumn(Modifier.imePadding()) {
+            LazyColumn(state = listState, modifier = Modifier.imePadding()) {
                 if (sourceState.enabled == 0) item {
                     TextButton(onClick = { showSources = true }) { Text("暂无可用书源，导入或启用书源") }
                 }

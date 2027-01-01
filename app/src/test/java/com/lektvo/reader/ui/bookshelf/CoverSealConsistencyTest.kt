@@ -6,6 +6,8 @@ import com.lektvo.reader.domain.model.Book
 import com.lektvo.reader.domain.model.ReadingProgress
 import com.lektvo.reader.domain.model.ShelfItem
 import com.lektvo.reader.ui.bookshelf.ShelfProjection.toCard
+import com.lektvo.reader.ui.common.EditionStyle
+import com.lektvo.reader.ui.common.firstDisplayableGrapheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -72,5 +74,20 @@ class CoverSealConsistencyTest {
         cards.forEach { card ->
             assertNull("封面隐藏开关打开后 ${card.id} 不应显示印记", card.coverSeal)
         }
+    }
+
+    @Test
+    fun editionStyleAndGraphemeAreStableAcrossSpecialTitles() {
+        val longChinese = "《长安十二时辰·增补校注全本》"
+        val extCjk = "𠀀山海异闻录"
+        val english = "The Count of Monte Cristo"
+        val punctOnly = "……——！？"
+
+        assertEquals(EditionStyle.forTitle(longChinese), EditionStyle.forTitle(longChinese))
+        assertEquals(EditionStyle.POPPY, EditionStyle.forTitle(english, EditionStyle.POPPY.name))
+        assertEquals("长", firstDisplayableGrapheme(longChinese))
+        assertEquals("𠀀", firstDisplayableGrapheme(extCjk))
+        assertEquals("T", firstDisplayableGrapheme(english))
+        assertNull(firstDisplayableGrapheme(punctOnly))
     }
 }

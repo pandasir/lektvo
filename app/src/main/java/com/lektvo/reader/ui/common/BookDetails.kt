@@ -22,6 +22,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,8 +92,16 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     }
     var showNurture by remember { mutableStateOf(false) }
     var passage by remember(id) { mutableStateOf<ReadingMemoryRepository.Passage?>(null) }
-    var tint by remember { mutableStateOf(Sage40) }
+    var tint by remember(id, card.title, card.coverTemplate) {
+        mutableStateOf(resolveEditionStyle(card.title, card.coverTemplate).background)
+    }
     val colors = MaterialTheme.colorScheme
+    val night = colors.background.luminance() < 0.4f
+    val headerTint = remember(tint, night) {
+        if (night) lerp(Color(0xFF19191D), tint, 0.22f)
+        else lerp(Color.White, tint, 0.18f)
+    }
+    com.lektvo.reader.ui.common.theme.SystemBarContrast(statusBarBackground = headerTint)
     val snackbar = remember { SnackbarHostState() }
     val scrollState = rememberScrollState()
     val showTopScrim by remember { derivedStateOf { scrollState.value > 160 } }
@@ -115,10 +125,9 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
-                Box(Modifier.fillMaxWidth()) {
-                    PaperScene(true, tint, Modifier.matchParentSize())
-                    JacketImage(card, Modifier.align(Alignment.Center).statusBarsPadding().padding(top = 52.dp, bottom = 36.dp)
-                        .size(140.dp, 204.dp)) { tint = it }
+                Box(Modifier.fillMaxWidth().background(headerTint)) {
+                    JacketImage(card, Modifier.align(Alignment.Center).statusBarsPadding().padding(top = 56.dp, bottom = 28.dp)
+                        .size(136.dp, 198.dp)) { tint = it }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -305,18 +314,48 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
             scope.launch { app.books.editDetails(id, title, author, intro); dismiss() }
         }
         Action.COVER -> ModalBottomSheet(onDismissRequest = dismiss) {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
-                TextButton(onClick = { dismiss(); picker.launch("image/*") }) { Text("从相册选封面") }
-                TextButton(onClick = { scope.launch { app.covers.selectCover(id, null, true); dismiss() } }) { Text("恢复自动") }
-                TextButton(onClick = { scope.launch { app.covers.clearCover(id); dismiss() } }) { Text("使用装帧") }
-            }
-            LazyRow(contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(Jacket.entries) { jacket ->
-                    Column(Modifier.clickable {
-                        scope.launch { app.covers.selectCover(id, jacket.name); dismiss() }
-                    }.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        BookCover(card.title, Modifier.size(88.dp, 128.dp), author = card.author, template = jacket.name)
-                        Text(jacket.label, Modifier.padding(12.dp))
+            Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { dismiss(); picker.launch("image/*") }) { Text("从相册选封面") }
+                    TextButton(onClick = { scope.launch { app.covers.selectCover(id, null, true); dismiss() } }) { Text("恢复自动") }
+                    TextButton(onClick = { scope.launch { app.covers.clearCover(id); dismiss() } }) { Text("使用装帧") }
+                }
+                Text(
+                    "新版杂志装帧",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(EditionStyle.entries) { style ->
+                        Column(
+                            Modifier.clickable {
+                                scope.launch { app.covers.selectCover(id, style.name); dismiss() }
+                            }.padding(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            BookCover(card.title, Modifier.size(84.dp, 122.dp), author = card.author, template = style.name, mode = "generated")
+                            Text(style.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
+                Text(
+                    "经典水墨封套",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(Jacket.entries) { jacket ->
+                        Column(
+                            Modifier.clickable {
+                                scope.launch { app.covers.selectCover(id, jacket.name); dismiss() }
+                            }.padding(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            BookCover(card.title, Modifier.size(84.dp, 122.dp), author = card.author, template = jacket.name, mode = "generated")
+                            Text(jacket.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp))
+                        }
                     }
                 }
             }
@@ -364,7 +403,13 @@ fun BookDetails(id: String, onBack: () -> Unit, onRead: (Int?) -> Unit, onCache:
         null -> Unit
     }
     passage?.let { opened ->
-        MemoryPassage(opened, app.readingMemory, "回到拾遗册", { passage = null }) { target, offset ->
+        MemoryPassage(
+            initial = opened,
+            memory = app.readingMemory,
+            returnLabel = "回到拾遗册",
+            close = { passage = null },
+            bookTitle = card.title,
+        ) { target, offset ->
             app.readingMemory.commitPosition(id, target, offset)
             passage = null
             dismiss()

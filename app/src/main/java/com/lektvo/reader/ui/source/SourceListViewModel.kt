@@ -45,7 +45,10 @@ object SourceSearchLimit {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
-class SourceListViewModel(private val container: AppContainer) : ViewModel() {
+class SourceListViewModel(
+    private val container: AppContainer,
+    initialKind: SourceKind = SourceKind.BOOK,
+) : ViewModel() {
 
     private data class SourceSnapshot(
         val list: List<Source>,
@@ -53,7 +56,7 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
         val enabled: Int,
     )
 
-    private val kind = MutableStateFlow(SourceKind.BOOK)
+    private val kind = MutableStateFlow(initialKind)
     private val query = MutableStateFlow("")
     private val debouncedQuery = query
         .debounce { if (it.isBlank()) 0L else 150L }
@@ -62,7 +65,7 @@ class SourceListViewModel(private val container: AppContainer) : ViewModel() {
     private val detail = MutableStateFlow<Source?>(null)
     private val confirmDelete = MutableStateFlow<Source?>(null)
     private val error = MutableStateFlow<String?>(null)
-    private val _state = MutableStateFlow(SourceListUiState())
+    private val _state = MutableStateFlow(SourceListUiState(kind = initialKind))
     val state: StateFlow<SourceListUiState> = _state.asStateFlow()
 
     init {

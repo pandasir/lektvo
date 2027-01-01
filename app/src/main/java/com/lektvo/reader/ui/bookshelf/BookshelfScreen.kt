@@ -3,6 +3,8 @@ package com.lektvo.reader.ui.bookshelf
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -23,7 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,9 +49,38 @@ fun BookshelfScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    // 系统返回键先退搜索 / 多选，而不是直接退出应用
-    BackHandler(enabled = state.searchActive || state.selectionMode) {
+    val night = MaterialTheme.colorScheme.background.luminance() < 0.4f
+    val activeContinue = if (state.showContinueCard) state.continueCard else null
+    val activeBannerColor = remember(activeContinue?.id, activeContinue?.title, activeContinue?.coverTemplate, night) {
+        if (activeContinue == null) {
+            null
+        } else if (night) {
+            Color(0xFF19191D)
+        } else {
+            resolveEditionStyle(activeContinue.title, activeContinue.coverTemplate).background
+        }
+    }
+    var quickRecapBookId by remember { mutableStateOf<String?>(null) }
+
+    // 切换筛选、搜索、多选或离开在读书时自动收起原位短摘
+    LaunchedEffect(state.showContinueCard, activeContinue?.id, activeContinue?.currentRound) {
+        if (!state.showContinueCard || quickRecapBookId != activeContinue?.id) {
+            quickRecapBookId = null
+        }
+    }
+
+    val showingQuickRecap = quickRecapBookId != null && quickRecapBookId == activeContinue?.id
+    val topBarSurfaceColor = when {
+        state.selectionMode || state.searchActive || activeBannerColor == null || showingQuickRecap ->
+            MaterialTheme.colorScheme.background
+        else -> activeBannerColor
+    }
+    SystemBarContrast(statusBarBackground = topBarSurfaceColor)
+
+    // 系统返回键先退原位短摘 / 搜索 / 多选，而不是直接退出应用
+    BackHandler(enabled = showingQuickRecap || state.searchActive || state.selectionMode) {
         when {
+            showingQuickRecap -> quickRecapBookId = null
             state.searchActive -> viewModel.closeSearch()
             state.selectionMode -> viewModel.exitSelection()
         }
@@ -63,56 +96,79 @@ fun BookshelfScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.statusBars,
+        contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             val singleRemote = state.singleSelectedRemoteBook
             var nurtureTarget by remember { mutableStateOf<ShelfCard?>(null) }
             when {
-                state.selectionMode -> SelectionTopBar(
-                    count = state.selected.size,
-                    allSelected = state.items.isNotEmpty() && state.selected.size >= state.items.size,
-                    canNurture = singleRemote != null,
-                    onNurture = {
-                        singleRemote?.let {
-                            nurtureTarget = it
-                            viewModel.exitSelection()
-                        }
-                    },
-                    onClose = viewModel::exitSelection,
-                    onToggleSelectAll = {
-                        if (state.items.isNotEmpty() && state.selected.size >= state.items.size) {
-                            viewModel.beginSelection()
-                        } else {
-                            viewModel.selectAll()
-                        }
-                    },
-                    onDelete = viewModel::requestDeleteSelected,
-                )
+                state.selectionMode -> Box(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow).statusBarsPadding()) {
+                    SelectionTopBar(
+                        count = state.selected.size,
+                        allSelected = state.items.isNotEmpty() && state.selected.size >= state.items.size,
+                        canNurture = singleRemote != null,
+                        onNurture = {
+                            singleRemote?.let {
+                                nurtureTarget = it
+                                viewModel.exitSelection()
+                            }
+                        },
+                        onClose = viewModel::exitSelection,
+                        onToggleSelectAll = {
+                            if (state.items.isNotEmpty() && state.selected.size >= state.items.size) {
+                                viewModel.beginSelection()
+                            } else {
+                                viewModel.selectAll()
+                            }
+                        },
+                        onDelete = viewModel::requestDeleteSelected,
+                    )
+                }
 
-                state.searchActive -> SearchTopBar(
-                    query = state.query,
-                    onQueryChange = viewModel::setQuery,
-                    onClose = viewModel::closeSearch,
-                )
+                state.searchActive -> Box(Modifier.background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
+                    SearchTopBar(
+                        query = state.query,
+                        onQueryChange = viewModel::setQuery,
+                        onClose = viewModel::closeSearch,
+                    )
+                }
 
-            else -> ShelfHeader(viewModel, onOpenSources)
+                else -> {
+                    val headerTint = if (activeBannerColor != null && !showingQuickRecap) {
+                        if (night) Color(0xFFF2F2F3) else foregroundOnBookColor(activeBannerColor)
+                    } else {
+                        MaterialTheme.colorScheme.onBackground
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(topBarSurfaceColor)
+                            .statusBarsPadding(),
+                    ) {
+                        ShelfHeader(viewModel, onOpenSources, contentColor = headerTint)
+                    }
+                }
             }
             if (state.searchActive) SearchSummary(state.items.size, state.query)
             when {
                 state.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                state.isEmptyShelf && !state.searchActive -> EmptyState(
-                    icon = Icons.Filled.AutoStories,
-                    title = "书架还是空的",
-                    description = "导入本地 TXT 开始阅读，原文件会保留在原处。",
-                    actionLabel = "导入第一本书",
-                    onAction = onImport,
-                    secondaryActionLabel = "管理联网书源",
-                    onSecondaryAction = onOpenSources,
+                state.isEmptyShelf && !state.searchActive -> EmptyShelfGuide(
+                    onImport = onImport,
+                    onOpenSources = onOpenSources,
                     modifier = Modifier.fillMaxSize(),
                 )
-                else -> Library(state, viewModel, onDetails, onOpenRecap, onManageNurture = { nurtureTarget = it })
+                else -> Library(
+                    state = state,
+                    vm = viewModel,
+                    details = onDetails,
+                    onOpenRecap = onOpenRecap,
+                    onManageNurture = { nurtureTarget = it },
+                    quickRecapBookId = quickRecapBookId,
+                    onToggleQuickRecap = { id ->
+                        quickRecapBookId = if (quickRecapBookId == id) null else id
+                    },
+                )
             }
             nurtureTarget?.let { target ->
                 com.lektvo.reader.ui.common.NurturePlanSheet(
@@ -270,18 +326,109 @@ private fun DeleteConfirmDialog(
 }
 
 @Composable
-private fun ShelfHeader(vm: BookshelfViewModel, sources: () -> Unit) {
+private fun EmptyShelfGuide(
+    onImport: () -> Unit,
+    onOpenSources: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.xxl, vertical = Spacing.xxxl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        // 三册离线装帧示意封面（仅视觉示意，不计作藏书）
+        Box(
+            modifier = Modifier
+                .size(width = 230.dp, height = 166.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            EditionCoverArt(
+                title = "深空",
+                author = null,
+                style = EditionStyle.COBALT,
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(width = 86.dp, height = 126.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
+            EditionCoverArt(
+                title = "剑来",
+                author = null,
+                style = EditionStyle.LIME,
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(width = 86.dp, height = 126.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
+            EditionCoverArt(
+                title = "阅",
+                author = "Lektvo",
+                style = EditionStyle.POPPY,
+                compact = false,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(width = 104.dp, height = 152.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+        }
+        Spacer(Modifier.height(Spacing.xxxl))
+        Text("导入第一本书", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(Spacing.sm))
+        Text(
+            text = "从设备选择 TXT，原文件会保留在原处。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(Spacing.xxl))
+        Button(
+            onClick = onImport,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp),
+        ) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(Spacing.sm))
+            Text("导入 TXT", style = MaterialTheme.typography.labelLarge)
+        }
+        Spacer(Modifier.height(Spacing.md))
+        TextButton(onClick = onOpenSources) {
+            Text("管理书源", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun ShelfHeader(
+    vm: BookshelfViewModel,
+    sources: () -> Unit,
+    contentColor: Color = MaterialTheme.colorScheme.onBackground,
+) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(start = 20.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text("书架", style = MaterialTheme.typography.displaySmall)
-        Text("藏", Modifier.padding(start = 8.dp).background(Clay, RoundedCornerShape(2.dp)).padding(2.dp),
-            color = Color.White, fontFamily = PaperSerif, fontSize = 11.sp, lineHeight = 12.sp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(start = 18.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Lektvo",
+            fontSize = 27.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = (-1.1).sp,
+            color = contentColor,
+        )
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = vm::toggleSearch) { Icon(Icons.Outlined.Search, "搜索书架") }
-        IconButton(onClick = vm::requestImport) { Icon(Icons.Outlined.Add, "导入 TXT") }
+        IconButton(onClick = vm::toggleSearch) { Icon(Icons.Outlined.Search, "搜索书架", tint = contentColor) }
+        IconButton(onClick = vm::requestImport) { Icon(Icons.Outlined.Add, "导入 TXT", tint = contentColor) }
         Box {
-            IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreHoriz, "更多") }
+            IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreHoriz, "更多", tint = contentColor) }
             DropdownMenu(open, { open = false }) {
                 DropdownMenuItem({ Text("批量管理") }, { open = false; vm.beginSelection() })
                 DropdownMenuItem({ Text("书源与订阅") }, { open = false; sources() })
@@ -348,53 +495,298 @@ internal fun JacketImage(card: ShelfCard, modifier: Modifier, onTint: ((Color) -
 }
 
 @Composable
-private fun ContinueReading(state: BookshelfUiState, vm: BookshelfViewModel, onOpenRecap: (String) -> Unit) {
+private fun ContinueReading(
+    state: BookshelfUiState,
+    vm: BookshelfViewModel,
+    onOpenRecap: (String) -> Unit,
+    quickRecapBookId: String?,
+    onToggleQuickRecap: (String) -> Unit,
+) {
     if (state.reading.isEmpty()) return
+    val night = MaterialTheme.colorScheme.background.luminance() < 0.4f
     val pager = rememberPagerState(initialPage = state.reading.indexOf(state.continueCard).coerceIn(0, state.reading.lastIndex)) {
         state.reading.size
     }
     LaunchedEffect(pager.settledPage, state.reading) {
         state.reading.getOrNull(pager.settledPage)?.let { vm.focus(it.id) }
     }
-    HorizontalPager(pager, key = { state.reading.getOrNull(it)?.id ?: "empty-$it" }) { index ->
+    HorizontalPager(
+        state = pager,
+        key = { state.reading.getOrNull(it)?.id ?: "empty-$it" },
+    ) { index ->
         val card = state.reading.getOrNull(index) ?: return@HorizontalPager
-        var tint by remember(card.id) { mutableStateOf(Sage40) }
-        var chapter by remember(card) { mutableStateOf(card.chapterLabel) }
-        LaunchedEffect(card) { chapter = vm.chapterName(card) }
-        Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable { vm.open(card.id) }) {
-            PaperScene(false, tint, Modifier.matchParentSize())
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                JacketImage(card, Modifier.width(96.dp).aspectRatio(144f / 210)) { tint = it }
-                Column(Modifier.padding(start = 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(card.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    card.author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1) }
-                    Text(chapter, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
+        val style = remember(card.title, card.coverTemplate) { resolveEditionStyle(card.title, card.coverTemplate) }
+        val leadGlyph = remember(card.title) { firstDisplayableGrapheme(card.title) }
+        val showingRecap = quickRecapBookId == card.id
+        var chapter by remember(card.id, card.ordinal) { mutableStateOf(card.chapterLabel) }
+        LaunchedEffect(card.id, card.ordinal) { chapter = vm.chapterName(card) }
+
+        var recapData by remember(card.id, card.currentRound) {
+            mutableStateOf<com.lektvo.reader.data.ReadingMemoryRepository.ReadingRecap?>(null)
+        }
+        var recapLoaded by remember(card.id, card.currentRound) { mutableStateOf(false) }
+        LaunchedEffect(showingRecap, card.id, card.currentRound) {
+            if (showingRecap && !recapLoaded) {
+                recapData = vm.loadQuickRecap(card.id, card.currentRound)
+                recapLoaded = true
+            }
+        }
+
+        val bannerBg = when {
+            showingRecap -> MaterialTheme.colorScheme.background
+            night -> Color(0xFF19191D)
+            else -> style.background
+        }
+        val fgColor = when {
+            showingRecap -> MaterialTheme.colorScheme.onBackground
+            night -> Color(0xFFF2F2F3)
+            else -> foregroundOnBookColor(style.background)
+        }
+        val subFgColor = fgColor.copy(alpha = 0.72f)
+        val btnBg = if (showingRecap || !night) {
+            if (fgColor == Color.White && !showingRecap) Color.White else Color(0xFF121214)
+        } else {
+            Color(0xFFF2F2F3)
+        }
+        val btnInk = if (btnBg == Color(0xFF121214)) Color.White else Color(0xFF121214)
+
+        val daysAwayLabel = remember(card.lastSessionEndedAt) {
+            val ended = card.lastSessionEndedAt ?: return@remember null
+            val days = com.lektvo.reader.domain.memory.daysSinceReading(ended, System.currentTimeMillis())
+            if (days <= 0L) "最近读过" else "$days 天前"
+        }
+        val pctLabel = "${(card.percent * 100).toInt()}%"
+        val metaSummary = listOfNotNull(pctLabel, daysAwayLabel).joinToString("  /  ")
+        val continueBtnLabel = "续读${card.chapterLabel}"
+
+        // 正反两面共享同一容器高度（min = 256.dp），固定底部操作行位置，切换短摘时不推动下方书目
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 256.dp)
+                .background(bannerBg),
+        ) {
+            if (!showingRecap) {
+                // 封面正面：右侧大字或几何装饰（裁切仅作用于装饰层，读屏跳过）
+                if (leadGlyph != null) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clearAndSetSemantics {},
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Text(
+                            text = leadGlyph,
+                            color = if (night) style.darkAccent else fgColor,
+                            fontSize = 158.sp,
+                            lineHeight = 158.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.offset(x = 12.dp, y = (-16).dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 256.dp)
+                        .clickable { vm.open(card.id) }
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(0.64f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (state.reading.size > 1) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                repeat(state.reading.size.coerceAtMost(6)) { dot ->
+                                    val activeDot = dot == index
+                                    Box(
+                                        Modifier
+                                            .size(width = if (activeDot) 18.dp else 6.dp, height = 3.dp)
+                                            .background(
+                                                if (activeDot) fgColor else fgColor.copy(alpha = 0.32f),
+                                                RoundedCornerShape(2.dp),
+                                            ),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        Text(
+                            text = card.title,
+                            fontSize = 32.sp,
+                            lineHeight = 38.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = fgColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!card.author.isNullOrBlank()) {
+                            Text(
+                                text = card.author,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = subFgColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = chapter,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = metaSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = subFgColor,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = { vm.open(card.id) },
+                            colors = ButtonDefaults.buttonColors(containerColor = btnBg, contentColor = btnInk),
+                            shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1.12f).heightIn(min = 46.dp),
+                        ) {
+                            Text(continueBtnLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        TextButton(
+                            onClick = { onToggleQuickRecap(card.id) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(0.98f).heightIn(min = 46.dp),
+                        ) {
+                            Icon(Icons.Outlined.History, contentDescription = null, tint = fgColor, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("前情回顾", color = fgColor, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            } else {
+                // 封面背面：原位「上次读到」短摘（图 02）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 256.dp)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = listOfNotNull(card.title, daysAwayLabel).joinToString("  |  "),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { onOpenRecap(card.id) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("完整回顾 ↗", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+
+                        val snippet = remember(recapData) {
+                            val raw = recapData?.segments?.firstOrNull()?.text.orEmpty().trim()
+                            if (raw.length <= 72) raw else raw.take(72).trimEnd() + "……"
+                        }
+                        val clue = recapData?.memories?.firstOrNull { it.kind == "clue" && it.archivedAt == null }
+                        if (!recapLoaded) {
+                            Text(
+                                text = "正在读取上次停读片段…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else if (snippet.isNotBlank()) {
+                            Text(
+                                text = snippet,
+                                fontFamily = PaperSerif,
+                                fontSize = 18.sp,
+                                lineHeight = 28.sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenRecap(card.id) },
+                            )
+                        } else {
+                            Text(
+                                text = "暂无可核实的已读片段，可直接续读或进入完整回顾补录历史章节。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable { onOpenRecap(card.id) },
+                            )
+                        }
+                        if (clue != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { onOpenRecap(card.id) },
+                            ) {
+                                Icon(
+                                    Icons.Outlined.BookmarkBorder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "还在留意  ${clue.keywords.replace('\n', '、')} ›",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Button(
                             onClick = { vm.open(card.id) },
                             shape = MaterialTheme.shapes.small,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1.12f).heightIn(min = 46.dp),
                         ) {
-                            Text("继续阅读", fontSize = 13.sp, maxLines = 1, softWrap = false)
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(start = 4.dp).size(14.dp))
+                            Text(continueBtnLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
-                        Surface(
-                            onClick = { onOpenRecap(card.id) },
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        TextButton(
+                            onClick = { onToggleQuickRecap(card.id) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(0.98f).heightIn(min = 46.dp),
                         ) {
-                            Text(
-                                "前情回顾",
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
-                            )
+                            Icon(Icons.Outlined.AutoStories, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("返回封面", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -411,15 +803,27 @@ private fun Library(
     details: (String) -> Unit,
     onOpenRecap: (String) -> Unit,
     onManageNurture: (ShelfCard) -> Unit,
+    quickRecapBookId: String?,
+    onToggleQuickRecap: (String) -> Unit,
 ) {
-    val grid = state.viewMode == ShelfViewMode.GRID
-    LazyVerticalGrid(GridCells.Fixed(if (grid) 3 else 1), contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (state.showContinueCard) item("reading", span = { GridItemSpan(maxLineSpan) }) { ContinueReading(state, vm, onOpenRecap) }
+    val grid = state.viewMode == ShelfViewMode.GRID && !state.searchActive
+    val gridRows = remember(state.items, grid) { if (grid) state.items.chunked(3) else emptyList() }
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (state.showContinueCard) {
+            item("reading") {
+                ContinueReading(state, vm, onOpenRecap, quickRecapBookId, onToggleQuickRecap)
+            }
+        }
         if (state.filter == ShelfFilter.ALL && !state.selectionMode && !state.searchActive && state.reachedNurtureCount > 0) {
-            item("nurture-summary", span = { GridItemSpan(maxLineSpan) }) {
+            item("nurture-summary") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().clickable { vm.setFilter(ShelfFilter.NURTURING) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .clickable { vm.setFilter(ShelfFilter.NURTURING) },
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
@@ -434,18 +838,22 @@ private fun Library(
                 }
             }
         }
-        if (!state.selectionMode && !state.searchActive) item("filters", span = { GridItemSpan(maxLineSpan) }) { Filters(state, vm) }
+        if (!state.selectionMode && !state.searchActive) {
+            item("filters") {
+                Box(Modifier.padding(horizontal = 18.dp)) { Filters(state, vm) }
+            }
+        }
         if (state.filter == ShelfFilter.NURTURING) {
-            item("nurture-toolbar", span = { GridItemSpan(maxLineSpan) }) {
+            item("nurture-toolbar") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (state.items.isEmpty()) "暂无养书计划" else "共 ${state.items.size} 本在养",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (state.items.isEmpty()) "暂无养书计划" else "${state.items.size} 本在养",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     TextButton(onClick = vm::refreshNurturePlans, enabled = !state.nurtureRefreshing && state.items.isNotEmpty()) {
                         Text(if (state.nurtureRefreshing) "刷新中…" else "刷新全部")
@@ -453,11 +861,11 @@ private fun Library(
                 }
             }
             if (state.items.isEmpty()) {
-                item("nurture-empty", span = { GridItemSpan(maxLineSpan) }) {
+                item("nurture-empty") {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                     ) {
                         Column(
                             modifier = Modifier.padding(18.dp),
@@ -476,49 +884,117 @@ private fun Library(
             val reached = state.items.filter { state.nurturePlans[it.id]?.isReached == true }
             val active = state.items.filter { state.nurturePlans[it.id]?.isReached != true }
             if (reached.isNotEmpty()) {
-                item("nurture-reached-header", span = { GridItemSpan(maxLineSpan) }) {
-                    Text("已经养好", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                item("nurture-reached-header") {
+                    Text(
+                        "已经养好",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
                 }
-                items(reached, key = { "nr-${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { card ->
-                    NurtureRow(card, state.nurturePlans[card.id]!!, vm, onOpenRecap, onManageNurture)
+                items(reached, key = { "nr-${it.id}" }) { card ->
+                    Box(Modifier.padding(horizontal = 18.dp)) {
+                        NurtureRow(card, state.nurturePlans[card.id]!!, vm, onOpenRecap, onManageNurture)
+                    }
                 }
             }
             if (active.isNotEmpty()) {
-                item("nurture-active-header", span = { GridItemSpan(maxLineSpan) }) {
-                    Text("继续养着", style = MaterialTheme.typography.titleMedium)
+                item("nurture-active-header") {
+                    Text(
+                        "继续养着",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
                 }
-                items(active, key = { "na-${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { card ->
-                    NurtureRow(card, state.nurturePlans[card.id]!!, vm, onOpenRecap, onManageNurture)
-                }
-            }
-            return@LazyVerticalGrid
-        }
-        if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-            TextButton(onClick = { vm.clearFilters(); vm.closeSearch() }) { Text("没有符合条件的书 · 清除筛选") }
-        }
-        items(state.items, key = { it.id }) { card ->
-            val selected = card.id in state.selected
-            val modifier = Modifier.fillMaxWidth().combinedClickable(
-                onClick = { if (state.selectionMode) vm.toggleSelection(card.id) else vm.open(card.id) },
-                onLongClick = { vm.beginSelection(card.id) },
-            )
-            val action: @Composable () -> Unit = {
-                if (state.selectionMode) Checkbox(selected, { vm.toggleSelection(card.id) })
-                else IconButton(onClick = { details(card.id) }) { Icon(Icons.Outlined.MoreHoriz, "${card.title}详情", Modifier.size(18.dp)) }
-            }
-            if (grid) {
-                Column(modifier) {
-                    JacketImage(card, Modifier.fillMaxWidth().aspectRatio(144f / 210))
-                    Box(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(top = 6.dp)) { Caption(card, true) }
-                        Box(Modifier.align(Alignment.TopEnd).offset(x = 13.dp, y = (-8).dp)) { action() }
+                items(active, key = { "na-${it.id}" }) { card ->
+                    Box(Modifier.padding(horizontal = 18.dp)) {
+                        NurtureRow(card, state.nurturePlans[card.id]!!, vm, onOpenRecap, onManageNurture)
                     }
                 }
-            } else {
-                Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-                    JacketImage(card, Modifier.size(62.dp, 90.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) { Caption(card, false) }
-                    action()
+            }
+            return@LazyColumn
+        }
+        if (state.items.isEmpty()) item {
+            TextButton(
+                onClick = { vm.clearFilters(); vm.closeSearch() },
+                modifier = Modifier.padding(horizontal = 18.dp),
+            ) { Text("没有符合条件的书 · 清除筛选") }
+        }
+        if (grid) {
+            items(gridRows, key = { row -> "row-${row.first().id}" }) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    row.forEach { card ->
+                        val selected = card.id in state.selected
+                        val modifier = Modifier.weight(1f).combinedClickable(
+                            onClick = { if (state.selectionMode) vm.toggleSelection(card.id) else vm.open(card.id) },
+                            onLongClick = { vm.beginSelection(card.id) },
+                        )
+                        Column(modifier) {
+                            JacketImage(card, Modifier.fillMaxWidth().aspectRatio(100f / 145f))
+                            Box(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(top = 6.dp)) { Caption(card, true) }
+                                Box(Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-6).dp)) {
+                                    if (state.selectionMode) {
+                                        Checkbox(selected, { vm.toggleSelection(card.id) })
+                                    } else {
+                                        IconButton(onClick = { details(card.id) }) {
+                                            Icon(Icons.Outlined.MoreHoriz, "${card.title}详情", Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        } else {
+            items(state.items, key = { it.id }) { card ->
+                val selected = card.id in state.selected
+                val modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .combinedClickable(
+                        onClick = { if (state.selectionMode) vm.toggleSelection(card.id) else vm.open(card.id) },
+                        onLongClick = { vm.beginSelection(card.id) },
+                    )
+                Column(modifier) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        JacketImage(card, Modifier.size(64.dp, 92.dp))
+                        Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = card.title,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (state.selectionMode) {
+                                    Checkbox(selected, { vm.toggleSelection(card.id) })
+                                } else {
+                                    IconButton(onClick = { details(card.id) }) {
+                                        Icon(Icons.Outlined.MoreHoriz, "${card.title}详情", Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                            Caption(card, false)
+                        }
+                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
                 }
             }
         }
@@ -527,34 +1003,89 @@ private fun Library(
 
 @Composable
 private fun Caption(card: ShelfCard, grid: Boolean) {
-    Text(card.title, Modifier.padding(end = if (grid) 23.dp else 0.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-        fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
-    val progress = when {
-        !card.started || card.finished -> card.chapterLabel
-        card.percent < .01f -> "在读"
-        else -> "${(card.percent * 100).toInt()}%"
-    }
-    val meta = listOfNotNull(card.author, progress).joinToString(" · ")
     val origin = when {
         !card.isRemote -> "本地"
-        grid -> card.cacheState.label
-        else -> "网络 · ${card.cacheState.label}"
+        else -> card.cacheState.label
     }
-    val status = if (card.started && !card.finished) "$origin · ${card.chapterLabel}" else origin
-    Text(
-        meta,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-    Text(
-        status,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+    if (grid) {
+        Text(
+            text = card.title,
+            modifier = Modifier.padding(end = 24.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        val progress = when {
+            !card.started -> "未读"
+            card.finished -> "已读完"
+            card.percent < .01f -> "在读"
+            else -> "${(card.percent * 100).toInt()}%"
+        }
+        val meta = listOfNotNull(card.author?.takeIf { it.isNotBlank() }, progress).joinToString(" · ")
+        val status = if (card.started && !card.finished) "$origin · ${card.chapterLabel}" else origin
+        Text(
+            text = meta,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = status,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    } else {
+        val subtitle = listOfNotNull(card.author?.takeIf { it.isNotBlank() }, origin).joinToString(" · ")
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(10.dp))
+        if (card.started && !card.finished) {
+            val pctText = if (card.percent < 0.01f) "在读" else "${(card.percent * 100).toInt()}%"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = card.chapterLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = pctText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            ThinProgress(
+                progress = card.percent,
+                height = 2.5.dp,
+                color = MaterialTheme.colorScheme.onSurface,
+                track = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Text(
+                text = card.chapterLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
@@ -565,57 +1096,150 @@ private fun NurtureRow(
     onOpenRecap: (String) -> Unit,
     onManageNurture: (ShelfCard) -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().clickable { onManageNurture(card) },
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    val kind = plan.targetKind
+    val ratio: Float? = when (kind) {
+        com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS ->
+            if (plan.targetValue > 0L) (plan.accumulatedChapters.toFloat() / plan.targetValue.toFloat()).coerceIn(0f, 1f) else null
+        com.lektvo.reader.domain.nurture.NurtureTargetKind.CHARS ->
+            if (plan.targetValue > 0L) (plan.accumulatedChars.toFloat() / plan.targetValue.toFloat()).coerceIn(0f, 1f) else null
+        else -> null
+    }
+    val primaryNum = when {
+        plan.startLost -> "需重新定位"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS -> "${plan.accumulatedChapters}"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.DATE ->
+            com.lektvo.reader.domain.nurture.NurtureProgressCalculator.localDateFromEpochDay(plan.targetValue).toString()
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHARS -> "${plan.accumulatedChars / 10000} 万字"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.DURATION -> "${plan.accumulatedChapters} 章"
+        else -> "${plan.accumulatedChapters} 章"
+    }
+    val targetSuffix = when {
+        plan.startLost -> ""
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS -> " / ${plan.targetValue} 章"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.DATE -> " 目标日期 · 已攒 ${plan.accumulatedChapters} 章"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHARS -> " / ${plan.targetValue / 10000} 万字"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.DURATION -> " · 目标 ${plan.targetValue} 分钟"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.VOLUME_END -> " · 目标：${plan.targetVolumeName ?: "本卷结束"}"
+        else -> " · 目标：全书完结"
+    }
+    val estimateText = when {
+        plan.startLost -> "起始章节已不在目录中，请重新指定养书起点"
+        plan.isReached -> "已达养书目标，可以回顾前情或开始续读"
+        kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS ->
+            "已攒 ${plan.accumulatedChapters} 章，距目标还差 ${plan.remainingChapters()} 章"
+        else -> "已攒 ${plan.accumulatedChapters} 章"
+    }
+    val checkedAtText = (plan.lastSuccessAt ?: plan.lastCheckedAt)?.let { ts ->
+        val fmt = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+        "上次检查 ${fmt.format(java.util.Date(ts))}"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onManageNurture(card) }
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            JacketImage(card, Modifier.size(64.dp, 92.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = card.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = primaryNum,
+                        fontSize = if (kind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS) 28.sp else 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (targetSuffix.isNotEmpty()) {
+                        Text(
+                            text = targetSuffix,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                }
+                if (ratio != null) {
+                    ThinProgress(
+                        progress = ratio,
+                        height = 3.dp,
+                        color = if (plan.isReached) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                        track = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = estimateText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        plan.lastError?.let { reason ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(card.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                val summary = when {
-                    plan.startLost -> "需重新定位"
-                    plan.isReached -> "已攒 ${plan.accumulatedChapters} 章"
-                    plan.targetKind == com.lektvo.reader.domain.nurture.NurtureTargetKind.CHAPTERS ->
-                        "${plan.accumulatedChapters} / ${plan.targetValue} 章"
-                    else -> "已攒 ${plan.accumulatedChapters} 章"
-                }
                 Text(
-                    summary,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (plan.isReached) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "上次检查失败：$reason",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-            }
-            plan.lastError?.let {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "上次检查失败",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    TextButton(onClick = { vm.refreshNurtureBook(card.id) }) {
-                        Text("重试")
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (plan.isReached) {
-                    TextButton(onClick = { onOpenRecap(card.id) }) { Text("前情回顾") }
-                    TextButton(onClick = { vm.open(card.id) }) { Text("开始阅读") }
-                }
-                TextButton(onClick = { onManageNurture(card) }) { Text("管理目标") }
+                TextButton(onClick = { vm.refreshNurtureBook(card.id) }) { Text("重试") }
             }
         }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = { onManageNurture(card) },
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.weight(1f),
+            ) { Text("修改目标") }
+            if (plan.isReached) {
+                OutlinedButton(
+                    onClick = { onOpenRecap(card.id) },
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1f),
+                ) { Text("前情回顾") }
+            }
+            Button(
+                onClick = { vm.open(card.id) },
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.weight(1f),
+            ) { Text(if (plan.isReached) "开始阅读" else "提前开读") }
+        }
+
+        if (checkedAtText != null) {
+            Text(
+                text = checkedAtText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

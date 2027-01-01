@@ -32,6 +32,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.ZoneId
 import java.time.ZoneOffset
 
 @RunWith(RobolectricTestRunner::class)
@@ -246,6 +249,116 @@ class ReadingKeepsakeRepositoryTest {
             listOf(MilestoneEventType.REUNION, MilestoneEventType.FIRST_READ),
             groups[1].events.map { it.type },
         )
+    }
+
+    @Test
+    fun monthlySummaryAttributesCrossMonthSessionsToEndMonthDeduplicatesSameDayAndSameBookRounds() = runTest {
+        val shanghai = ZoneId.of("Asia/Shanghai")
+        fun shanghaiMs(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
+            LocalDateTime.of(year, month, day, hour, minute).atZone(shanghai).toInstant().toEpochMilli()
+
+        seedRemoteBook("m-book", listOf("第一章" to "https://m/1", "第二章" to "https://m/2"))
+        val ch1 = books.chapter("m-book", 0)!!
+        val text1 = "月色如水，江风微凉。"
+        cache.write("m-book", "https://m/1", text1)
+        val fp = chapterFingerprint(text1)
+
+        // 上月（2026-11）：20 分钟有效会话
+        val novEnd = shanghaiMs(2026, 11, 20, 21, 0)
+        memory.recordReading(
+            ReadingCheckpoint(
+                sessionId = "s-nov",
+                round = 1,
+                step = 1,
+                viewport = ReadingViewport(ch1, fp, TextRange(0, text1.length)),
+                durationMs = 20 * 60_000L,
+                endedAt = novEnd,
+            ),
+        )
+
+        // 跨月会话：当地 2026-11-30 23:50 开始，2026-12-01 00:10 结束（20 分钟）-> 归属 2026-12-01
+        val crossEnd = shanghaiMs(2026, 12, 1, 0, 10)
+        memory.recordReading(
+            ReadingCheckpoint(
+                sessionId = "s-cross",
+                round = 1,
+                step = 1,
+                viewport = ReadingViewport(ch1, fp, TextRange(0, text1.length)),
+                durationMs = 20 * 60_000L,
+                endedAt = crossEnd,
+            ),
+        )
+
+        // 本月同一天（2026-12-05）：10 分钟 + 15 分钟两次会话 -> 同日计 1 天
+        memory.recordReading(
+            ReadingCheckpoint(
+                sessionId = "s-dec-a",
+                round = 1,
+                step = 1,
+                viewport = ReadingViewport(ch1, fp, TextRange(0, text1.length)),
+                durationMs = 10 * 60_000L,
+                endedAt = shanghaiMs(2026, 12, 5, 9, 0),
+            ),
+        )
+        memory.recordReading(
+            ReadingCheckpoint(
+                sessionId = "s-dec-b",
+                round = 1,
+                step = 1,
+                viewport = ReadingViewport(ch1, fp, TextRange(0, text1.length)),
+                durationMs = 15 * 60_000L,
+                endedAt = shanghaiMs(2026, 12, 5, 22, 30),
+            ),
+        )
+
+        // 本月同一版本确认两轮读毕 -> 读毕本数按 bookId 去重为 1 本，但两轮书笺均保留
+        val finish1 = shanghaiMs(2026, 12, 6, 20, 0)
+        keepsakes.confirmFinished("m-book", reflection = "初读感想", finishedAt = finish1, zone = shanghai)
+        keepsakes.startReread("m-book", startedAt = shanghaiMs(2026, 12, 8, 10, 0))
+        val finish2 = shanghaiMs(2026, 12, 12, 20, 0)
+        keepsakes.confirmFinished("m-book", reflection = "二读感想", finishedAt = finish2, zone = shanghai)
+
+        // 临时回看不会新增有效会话或阅历
+        val lookback = memory.passage(
+            bookId = "m-book",
+            anchor = TextAnchor(ch1.memoryKey(), ch1.title, 0, fp, 0, 2, "月色", "", "如水"),
+            round = 1,
+        )
+        assertNotNull(lookback)
+
+        // 核对 2026-12 月度统计：20(跨月) + 10 + 15 = 45 分钟，活跃天数 = 2 天（12-01 与 12-05），读毕 = 1 本
+        val dec = keepsakes.observeMonthlySummary(YearMonth.of(2026, 12), shanghai).first()
+        assertEquals(45 * 60_000L, dec.readingDurationMs)
+        assertEquals(2, dec.activeDays)
+        assertEquals(1, dec.completedBooks)
+        assertEquals(2, dec.keepsakes.size)
+        assertEquals(listOf(2, 1), dec.keepsakes.map { it.round })
+
+        // 重读后仍可编辑初读感想，且不影响第二轮
+        assertTrue(keepsakes.updateReflection("m-book", 1, "初读补记"))
+        assertEquals("初读补记", keepsakes.findKeepsake("m-book", 1)?.reflection)
+        assertEquals("二读感想", keepsakes.findKeepsake("m-book", 2)?.reflection)
+
+        // 核对 2026-11 月度统计：仅 20 分钟、1 天、0 本
+        val nov = keepsakes.observeMonthlySummary(YearMonth.of(2026, 11), shanghai).first()
+        assertEquals(20 * 60_000L, nov.readingDurationMs)
+        assertEquals(1, nov.activeDays)
+        assertEquals(0, nov.completedBooks)
+
+        // 空月份（2026-10）：全零空态
+        val oct = keepsakes.observeMonthlySummary(YearMonth.of(2026, 10), shanghai).first()
+        assertEquals(0L, oct.readingDurationMs)
+        assertEquals(0, oct.activeDays)
+        assertEquals(0, oct.completedBooks)
+        assertTrue(oct.keepsakes.isEmpty())
+        assertTrue(oct.events.isEmpty())
+
+        // 累计统计仍包含上月 20 分钟与本月 45 分钟 = 65 分钟
+        val total = keepsakes.observeStats(shanghai).first()
+        assertEquals(65 * 60_000L, total.totalReadingDurationMs)
+        assertEquals(1, total.completedBooks)
+        assertEquals(2, total.completedRounds)
+        assertEquals(3, total.activeDays)
     }
 
     private suspend fun seedRemoteBook(id: String, chapters: List<Pair<String, String>>) {

@@ -105,7 +105,10 @@ class ReadingMemoryTest {
             ui.onNodeWithText("复制").performClick()
             val clip = ui.runOnIdle { ui.activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip }
             assertTrue(clip?.getItemAt(0)?.text.toString().contains('\n'))
+            // 复制后自动收起选区并给出“已复制”反馈，重新长按选中“玉佩”以测试留意与重逢
+            ui.onNodeWithTag("Reader body").performTouchInput { longClick(Offset(x, y)) }
             ui.onNodeWithText("留意").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodes(androidx.compose.ui.test.hasText("留意此处")).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("关键词，用顿号分隔").performTextReplacement("玉佩")
             ui.onNodeWithText("猜想（选填）").performTextReplacement("也许和身世有关")
             ui.onNodeWithText("记下此处").performClick()

@@ -189,3 +189,64 @@ fun computeReadingStats(
         activeDays = activeDays,
     )
 }
+
+/** 单条有效阅读会话的轻量投影，供按月统计使用。 */
+data class SessionTiming(
+    val durationMs: Long,
+    val endedAt: Long,
+)
+
+/** 按本地自然月归属的月度阅读汇总（左闭右开 [startOfMonth, startOfNextMonth)）。 */
+data class MonthlyReadingSummary(
+    val yearMonth: YearMonth,
+    val readingDurationMs: Long = 0L,
+    val activeDays: Int = 0,
+    val completedBooks: Int = 0,
+    val keepsakes: List<ReadingKeepsake> = emptyList(),
+    val events: List<TimelineEvent> = emptyList(),
+) {
+    val label: String get() = "${yearMonth.year} 年 ${yearMonth.monthValue} 月"
+}
+
+/**
+ * 按设备本地月份计算有效阅读统计、月度书笺与月度阅历：
+ * - 有效会话按 endedAt 归属所在本地月份与本地自然日，同日多次会话仅计 1 天；
+ * - 读毕本数按所选月内确认读毕的不同 bookId 去重，同书多轮均保留在 keepsakes 列表中。
+ */
+fun computeMonthlyReadingSummary(
+    yearMonth: YearMonth,
+    sessions: List<SessionTiming>,
+    keepsakes: List<ReadingKeepsake>,
+    events: List<TimelineEvent>,
+    zone: ZoneId = ZoneId.systemDefault(),
+): MonthlyReadingSummary {
+    val startMs = yearMonth.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val endExclusiveMs = yearMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
+    val monthSessions = sessions.filter { it.endedAt in startMs until endExclusiveMs }
+    val durationMs = monthSessions.sumOf { it.durationMs.coerceAtLeast(0L) }
+    val activeDays = monthSessions
+        .mapTo(HashSet()) { Instant.ofEpochMilli(it.endedAt).atZone(zone).toLocalDate() }
+        .size
+
+    val monthKeepsakes = keepsakes
+        .filter { it.finishedAt in startMs until endExclusiveMs }
+        .sortedWith(compareByDescending<ReadingKeepsake> { it.finishedAt }.thenByDescending { it.round })
+
+    val monthEvents = events
+        .filter { it.occurredAt in startMs until endExclusiveMs }
+        .sortedWith(
+            compareByDescending<TimelineEvent> { it.occurredAt }
+                .thenByDescending { it.round }
+                .thenBy { it.id },
+        )
+
+    return MonthlyReadingSummary(
+        yearMonth = yearMonth,
+        readingDurationMs = durationMs,
+        activeDays = activeDays,
+        completedBooks = monthKeepsakes.mapTo(HashSet()) { it.bookId }.size,
+        keepsakes = monthKeepsakes,
+        events = monthEvents,
+    )
+}

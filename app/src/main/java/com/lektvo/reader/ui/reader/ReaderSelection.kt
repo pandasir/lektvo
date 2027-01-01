@@ -73,22 +73,22 @@ internal fun Modifier.selectBodyText(
     }
 }
 
-private const val SELECTION_HIGHLIGHT_COLOR = 0x55b85442
-private const val SELECTION_HANDLE_COLOR = 0xffb85442.toInt()
+private const val SELECTION_HIGHLIGHT_LIGHT = 0x36121214
+private const val SELECTION_HANDLE_LIGHT = 0xFF121214.toInt()
+private const val SELECTION_HIGHLIGHT_DARK = 0x44F2F2F3
+private const val SELECTION_HANDLE_DARK = 0xFFF2F2F3.toInt()
 
 // Canvas 绘制总在主线程执行，复用 Paint / Path 避免划词拖拽与滚动时逐帧分配。
-private val selectionHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = SELECTION_HIGHLIGHT_COLOR
-}
-private val selectionHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = SELECTION_HANDLE_COLOR
-}
+private val selectionHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+private val selectionHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
 private val selectionOutlinePath = Path()
 
-internal fun ChapterLayout.drawSelection(canvas: Canvas, selection: TextRange?) {
+internal fun ChapterLayout.drawSelection(canvas: Canvas, selection: TextRange?, isDark: Boolean = false) {
     if (selection == null) return
     val (first, last) = displayRange(selection)?.let { it.first to it.last } ?: return
     if (last <= first) return
+    selectionHighlightPaint.color = if (isDark) SELECTION_HIGHLIGHT_DARK else SELECTION_HIGHLIGHT_LIGHT
+    selectionHandlePaint.color = if (isDark) SELECTION_HANDLE_DARK else SELECTION_HANDLE_LIGHT
     selectionOutlinePath.rewind()
     layout.getSelectionPath(first, last, selectionOutlinePath)
     canvas.drawPath(selectionOutlinePath, selectionHighlightPaint)

@@ -85,7 +85,7 @@
 </details>
 
 > [!NOTE]
-> **当前落地进度**：新版 **Edition + Mono** 自适应应用图标与官网已上线；全套 28 屏规格见 [`openspec/changes/redesign-edition-mono-ui/`](openspec/changes/redesign-edition-mono-ui/)，正在按模块推进 Android 端实现。克隆仓库后用浏览器直接打开 [`docs/design/edition-mono/index.html`](docs/design/edition-mono/index.html) 即可离线交互浏览全部 28 屏设计稿（高清原图包见 [`Lektvo-Edition-Mono-28.zip`](docs/design/edition-mono/Lektvo-Edition-Mono-28.zip)）。
+> **当前落地进度**：**Edition + Mono** 全套 28 屏 Android Compose 界面、自适应应用图标与官网均已落地合入 `main` 分支，对应规格变更已归档至 [`openspec/changes/archive/2027-01-02-redesign-edition-mono-ui/`](openspec/changes/archive/2027-01-02-redesign-edition-mono-ui/)。克隆仓库后用浏览器直接打开 [`docs/design/edition-mono/index.html`](docs/design/edition-mono/index.html) 即可离线交互浏览全部 28 屏设计稿（高清原图包见 [`Lektvo-Edition-Mono-28.zip`](docs/design/edition-mono/Lektvo-Edition-Mono-28.zip)）。
 
 ---
 
@@ -128,7 +128,7 @@
 | --- | --- | --- |
 | 公版长篇编码识别 | **10 / 10** 全部 `HIGH`（UTF-8 / UTF-16LE / GBK / GB18030） | [`docs/encoding-notes.md`](docs/encoding-notes.md) |
 | 20 MB（13,276 章）流式扫章堆残留 | **1.4 MB**（文件体积翻 4 倍，retained 增幅 < 1.5 MB） | [`docs/chapter-rules.md`](docs/chapter-rules.md) |
-| 200 本书架首次 emit（真机 Android 16） | **19.6 ms**（Room `combine` 流） | [`docs/bookshelf-perf.md`](docs/bookshelf-perf.md) |
+| 200 本混合书架真机实测（Android 16 · Lean） | 冷启动 **142 ms** · 首次 emit **13.6 ms** · P99 **10 ms** · Janky **0.36%** · 总 PSS **99.7 MiB** | [`docs/bookshelf-perf.md`](docs/bookshelf-perf.md) |
 | 单本 TXT 导入平均耗时 | **8 ms**（复制 + 编码 + 分章 + 入库，200 本共 1,781 ms） | [`docs/bookshelf-perf.md`](docs/bookshelf-perf.md) |
 | 书源与订阅规则兼容性实测 | 覆盖主流无 JS Legado 源并发限流与解析边界 | [`docs/legado-sources.md`](docs/legado-sources.md) |
 
@@ -234,7 +234,7 @@ lektvo/
 - [x] `v0.1.0` 本地百 MB TXT 流式阅读、Legado 书源 / 订阅兼容、防剧透阅读记忆、连载养书、完本书笺与可选 AI 书童
 - [x] 阅读交互深度打磨（抽页式跟手覆盖翻页、可选沉浸全屏、跳章一步撤回、紧凑面板与无骤暗亮度同步，已合入 `main`）
 - [x] **Edition + Mono** 28 屏交互设计稿定稿、自适应应用图标与官网焕新
-- [ ] **Edition + Mono** Android Compose 端界面落地（杂志书架、原位前情短摘、黑白正文、月度阅历与装帧书笺）
+- [x] **Edition + Mono** Android Compose 端界面落地（杂志书架、原位前情短摘、黑白正文、月度阅历与装帧书笺，已合入 `main`）
 - [ ] 发布下一个正式签名 Release
 
 ---
@@ -243,7 +243,7 @@ lektvo/
 
 <details>
 <summary><strong>Edition + Mono 新版设计与近期阅读打磨目前是什么状态？</strong></summary>
-<p>抽页式跟手翻页、可选沉浸全屏、跳章一步撤回、紧凑排版面板与亮度同步，以及新版 Edition + Mono 自适应应用图标，均已合入 <code>main</code> 分支（可自行构建 <code>lean</code> 包体验，并将在下一次正式 Release 发布）。Edition + Mono 28 屏新界面已完成规格定稿，正在推进 Android 端实现，升级后将完整保留既有书库、阅读进度、自选封面与偏好设置。</p>
+<p>抽页式跟手翻页、可选沉浸全屏、跳章一步撤回、紧凑排版面板与亮度同步，以及 <strong>Edition + Mono</strong> 全套 28 屏 Android Compose 界面与自适应应用图标，均已落地并合入 <code>main</code> 分支（可自行构建 <code>lean</code> 包体验，并将在下一次正式 Release 发布），升级后完整保留既有书库、阅读进度、自选封面与偏好设置。</p>
 </details>
 
 <details>

@@ -16,7 +16,6 @@ class ChapterLayout(
     val verticalPaddingPx: Float,
     /** true 表示这只是整章的前缀排版，后续还会补全 */
     val partial: Boolean,
-    val sealCenter: Float? = null,
     val density: Float = 1f,
     val sourceText: String = "",
     val fingerprint: String = "",

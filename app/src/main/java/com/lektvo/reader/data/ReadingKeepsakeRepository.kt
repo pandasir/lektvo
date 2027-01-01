@@ -8,11 +8,14 @@ import com.lektvo.reader.data.db.toDomain
 import com.lektvo.reader.domain.keepsake.BookSeal
 import com.lektvo.reader.domain.keepsake.LastPageDisposition
 import com.lektvo.reader.domain.keepsake.MilestoneEventType
+import com.lektvo.reader.domain.keepsake.MonthlyReadingSummary
 import com.lektvo.reader.domain.keepsake.MonthlyTimelineGroup
 import com.lektvo.reader.domain.keepsake.ReadingKeepsake
 import com.lektvo.reader.domain.keepsake.ReadingStatsSummary
+import com.lektvo.reader.domain.keepsake.SessionTiming
 import com.lektvo.reader.domain.keepsake.TimelineEvent
 import com.lektvo.reader.domain.keepsake.computeCompanionDays
+import com.lektvo.reader.domain.keepsake.computeMonthlyReadingSummary
 import com.lektvo.reader.domain.keepsake.computeReadingStats
 import com.lektvo.reader.domain.keepsake.evaluateLastPage
 import com.lektvo.reader.domain.keepsake.groupTimelineByMonth
@@ -21,6 +24,8 @@ import com.lektvo.reader.domain.memory.daysSinceReading
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import java.time.Instant
+import java.time.YearMonth
 import java.time.ZoneId
 import java.util.UUID
 
@@ -91,6 +96,60 @@ class ReadingKeepsakeRepository(
                 activeDays = activeDays,
             )
         }
+
+    /** 按设备本地自然月观察有效阅读时长、活跃天数、读毕本数、月度书笺与阅历事件。 */
+    fun observeMonthlySummary(
+        yearMonth: YearMonth,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Flow<MonthlyReadingSummary> = combine(
+        sessionDao.observeAllSessions(),
+        observeAllKeepsakes(),
+        keepsakeDao.observeMilestones(),
+        bookDao.observeAll(),
+    ) { sessions, allKeepsakes, milestones, allBooks ->
+        val titles = allBooks.associate { it.id to it.title }
+        val events = milestones.mapNotNull { row ->
+            val type = MilestoneEventType.fromNameOrNull(row.type) ?: return@mapNotNull null
+            val title = titles[row.bookId] ?: return@mapNotNull null
+            TimelineEvent(
+                id = row.id,
+                bookId = row.bookId,
+                bookTitle = title,
+                round = row.round,
+                type = type,
+                occurredAt = row.occurredAt,
+                detail = row.detail,
+                recordId = row.recordId,
+            )
+        }
+        computeMonthlyReadingSummary(
+            yearMonth = yearMonth,
+            sessions = sessions.map { SessionTiming(durationMs = it.durationMs, endedAt = it.endedAt) },
+            keepsakes = allKeepsakes,
+            events = events,
+            zone = zone,
+        )
+    }
+
+    /** 返回存在任何有效阅读、书笺或阅历事件的本地年月（倒序，始终包含当月）。 */
+    fun observeAvailableMonths(zone: ZoneId = ZoneId.systemDefault()): Flow<List<YearMonth>> = combine(
+        sessionDao.observeActiveSessionTimestamps(),
+        keepsakeDao.observeAllKeepsakes(),
+        keepsakeDao.observeMilestones(),
+    ) { sessionEndedAt, keepsakes, milestones ->
+        val months = LinkedHashSet<YearMonth>()
+        months += YearMonth.from(Instant.ofEpochMilli(clock()).atZone(zone))
+        sessionEndedAt.filter { it > 0L }.forEach {
+            months += YearMonth.from(Instant.ofEpochMilli(it).atZone(zone))
+        }
+        keepsakes.filter { it.finishedAt > 0L }.forEach {
+            months += YearMonth.from(Instant.ofEpochMilli(it.finishedAt).atZone(zone))
+        }
+        milestones.filter { it.occurredAt > 0L }.forEach {
+            months += YearMonth.from(Instant.ofEpochMilli(it.occurredAt).atZone(zone))
+        }
+        months.sortedDescending()
+    }
 
     suspend fun evaluateBookLastPage(
         bookId: String,

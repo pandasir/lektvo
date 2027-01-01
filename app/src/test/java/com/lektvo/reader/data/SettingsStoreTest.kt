@@ -72,10 +72,22 @@ class SettingsStoreTest {
     @Test
     fun defaultsAreSaneWhenNothingStored() = runTest {
         val settings = SettingsStore(context).readerSettings.first()
-        assertEquals(ReaderTheme.PAPER, settings.theme)
+        assertEquals(ReaderTheme.WHITE, settings.theme)
+        assertEquals(ReaderTheme.WHITE, settings.lastLight)
         assertEquals(FlipMode.COVER, settings.flipMode)
         assertFalse(settings.fullscreen)
         assertTrue(settings.fontSizeSp in 14f..30f)
+    }
+
+    @Test
+    fun legacyPaperThemePreservedOnUpgrade() = runTest {
+        context.settingsDataStore.edit {
+            it[stringPreferencesKey("reader_theme")] = ReaderTheme.PAPER.name
+            it[stringPreferencesKey("reader_last_light")] = ReaderTheme.PAPER.name
+        }
+        val settings = SettingsStore(context).readerSettings.first()
+        assertEquals(ReaderTheme.PAPER, settings.theme)
+        assertEquals(ReaderTheme.PAPER, settings.toggleNight().toggleNight().theme)
     }
 
     @Test fun oldPreferencesAndPresetRoundTrip() = runTest {

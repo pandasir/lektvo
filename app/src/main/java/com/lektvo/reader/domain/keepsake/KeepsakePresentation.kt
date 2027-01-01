@@ -11,7 +11,8 @@ data class KeepsakeField(
 
 /**
  * 完本书笺展示与导出共用的纯模型：
- * 缺少可靠记录的字段自动收起；勾选隐藏感想时 reflection 为 null。
+ * 缺少可靠记录的字段自动收起；勾选隐藏感想时 reflection 与 displayReflection 均为 null。
+ * 预览与导出 PNG 共用同一可见感想截断规则，完整感想仍保存在数据库并可继续编辑。
  */
 data class KeepsakeCardModel(
     val bookTitle: String,
@@ -20,20 +21,52 @@ data class KeepsakeCardModel(
     val sealLabel: String,
     val fields: List<KeepsakeField>,
     val reflection: String?,
-)
+    val startedDate: String? = null,
+    val finishedDate: String = "",
+    val coverTemplate: String? = null,
+    val displayReflection: String? = reflection?.let(::truncateReflectionForCard),
+) {
+    /** 海报中栏展示的非日期阅读数据字段（相伴、有效时长、已读章节、眉批、留意）。 */
+    val metricFields: List<KeepsakeField>
+        get() = fields.filter { it.label != "初见" && it.label != "读毕" }
+}
 
 private val dateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy.MM.dd")
+
+internal const val MAX_CARD_REFLECTION_CHARS = 320
+internal const val MAX_CARD_REFLECTION_LINES = 8
+
+/** 预览与导出共用的感想可见截断：超出高度预算时统一以省略号收尾。 */
+fun truncateReflectionForCard(raw: String): String {
+    val normalized = raw.trim().replace("\r\n", "\n").replace('\r', '\n')
+    if (normalized.isEmpty()) return ""
+    val lines = normalized.split('\n')
+    val clippedLines = if (lines.size > MAX_CARD_REFLECTION_LINES) {
+        lines.take(MAX_CARD_REFLECTION_LINES).joinToString("\n")
+    } else {
+        normalized
+    }
+    val truncatedByLines = lines.size > MAX_CARD_REFLECTION_LINES
+    return when {
+        clippedLines.length > MAX_CARD_REFLECTION_CHARS ->
+            clippedLines.take(MAX_CARD_REFLECTION_CHARS).trimEnd() + "…"
+        truncatedByLines ->
+            clippedLines.trimEnd() + "…"
+        else -> clippedLines
+    }
+}
 
 fun buildKeepsakeCardModel(
     keepsake: ReadingKeepsake,
     hideReflection: Boolean = false,
     zone: ZoneId = ZoneId.systemDefault(),
+    coverTemplate: String? = null,
 ): KeepsakeCardModel {
+    val startedDate = keepsake.startedAt?.takeIf { it > 0L }?.let { formatDate(it, zone) }
+    val finishedDate = formatDate(keepsake.finishedAt, zone)
     val fields = buildList {
-        keepsake.startedAt?.takeIf { it > 0L }?.let { start ->
-            add(KeepsakeField("初见", formatDate(start, zone)))
-        }
-        add(KeepsakeField("读毕", formatDate(keepsake.finishedAt, zone)))
+        startedDate?.let { add(KeepsakeField("初见", it)) }
+        add(KeepsakeField("读毕", finishedDate))
         keepsake.companionDays?.takeIf { it > 0 }?.let { days ->
             add(KeepsakeField("相伴", "${days}天"))
         }
@@ -58,6 +91,10 @@ fun buildKeepsakeCardModel(
         sealLabel = keepsake.seal.label,
         fields = fields,
         reflection = visibleReflection,
+        startedDate = startedDate,
+        finishedDate = finishedDate,
+        coverTemplate = coverTemplate,
+        displayReflection = visibleReflection?.let(::truncateReflectionForCard),
     )
 }
 

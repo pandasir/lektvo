@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Lektvo — 杂志书架与黑白阅读 · Android 长篇小说阅读器</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23FF593D'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-weight='900' font-size='38' fill='%23121214'%3EL%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23FF593D'/%3E%3Cpath fill='%23121214' d='M19.33,12.67 H31.17 L24.10,40 H50.50 L47.57,51.33 H9.33 Z M35.83,12.67 H47.17 L41.47,34.67 H30.13 Z'/%3E%3C/svg%3E" />
   <meta name="description" content="本地优先的 Android 长篇小说阅读器。专注百 MB 级中文 TXT 流畅排版、抽页式跟手翻页与沉浸全屏、防剧透阅读记忆（反色选词回溯、临时回看与拾遗册）、连载养书、Legado 书源兼容，以及全新 Edition + Mono 杂志书架与黑白阅读设计。" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -14,6 +14,12 @@
   <header class="site-header">
     <div class="container nav-inner">
       <a class="brand" href="#top" aria-label="Lektvo 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+            <rect width="64" height="64" rx="14" fill="#FF593D" />
+            <path fill="#121214" d="M19.33,12.67 H31.17 L24.10,40 H50.50 L47.57,51.33 H9.33 Z M35.83,12.67 H47.17 L41.47,34.67 H30.13 Z" />
+          </svg>
+        </span>
         <span class="brand-wordmark">Lektvo</span>
         <span class="brand-tag">Edition + Mono</span>
       </a>
@@ -934,6 +940,12 @@ adb install -r app/build/outputs/apk/lean/app-lean.apk</code>
       <div class="footer-inner">
         <div class="footer-brand">
           <a class="brand" href="#top">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+                <rect width="64" height="64" rx="14" fill="#FF593D" />
+                <path fill="#121214" d="M19.33,12.67 H31.17 L24.10,40 H50.50 L47.57,51.33 H9.33 Z M35.83,12.67 H47.17 L41.47,34.67 H30.13 Z" />
+              </svg>
+            </span>
             <span class="brand-wordmark">Lektvo</span>
             <span class="brand-tag">Edition + Mono</span>
           </a>

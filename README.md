@@ -1,8 +1,16 @@
 <div align="center">
 
+<a href="https://lektvo.pages.dev/">
+  <img src="docs/assets/logo.svg" alt="Lektvo Logo" width="84" height="84" />
+</a>
+
 <h1>Lektvo</h1>
 
 <p><strong>本地优先的 Android 长篇小说阅读器 · 杂志书架，黑白阅读</strong></p>
+
+<p>
+  专注百 MB 级中文 TXT 流畅排版、顺手翻页与防剧透阅读记忆；默认纯离线运行，按需兼容 Legado 书源与订阅源，并提供默认关闭的可选 AI 书童。
+</p>
 
 <p>
   <a href="https://lektvo.pages.dev/">
@@ -24,84 +32,107 @@
 
 <p>
   <a href="https://lektvo.pages.dev/">官网</a> ·
-  <a href="#edition--mono-新版设计">新版设计</a> ·
-  <a href="#功能特性">功能特性</a> ·
+  <a href="#界面与新设计预览">界面预览</a> ·
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#性能实测">性能实测</a> ·
   <a href="#快速安装">快速安装</a> ·
-  <a href="#隐私与联网说明">隐私与联网</a> ·
-  <a href="#从源码构建">从源码构建</a> ·
-  <a href="#技术栈与目录结构">技术与架构</a> ·
-  <a href="#常见问题">常见问题</a>
+  <a href="#隐私与联网边界">隐私边界</a> ·
+  <a href="#从源码构建与开发">开发构建</a> ·
+  <a href="#路线图">路线图</a> ·
+  <a href="#常见问题">FAQ</a>
 </p>
+
+<br />
+
+<img src="docs/design/edition-mono/Lektvo-Edition-Mono.png" alt="Lektvo Edition + Mono：彩色书架、黑白沉浸正文与夜间人物回溯" width="92%" />
 
 </div>
 
-默认**纯本地离线**运行，专注百 MB 级中文 TXT 的舒适排版、顺手翻页与长篇阅读记忆（拾遗、前情回顾、临时回看、阅历与完本书笺）。导入第三方 [Legado](https://github.com/gedoor/legado) 书源或订阅源后，可按需联网搜书、缓存与追更；同时提供连载养书计划，以及默认关闭的可选 AI 书童。
+---
+
+## 为什么做 Lektvo？
+
+读完一本几百万字的长篇小说，真正让人中断的往往不是没有书源，而是三个很具体的小问题：
+
+- **隔一周再打开，忘了人物和伏笔** → Lektvo 自动记录**真正读过的正文区间**，提供零剧透的选词回溯、临时原文回看、「留意 / 眉批 / 重逢」线索追踪，以及断网可用的离线前情回顾。
+- **百 MB 中文 TXT 乱码、卡顿、翻页别扭** → 流式扫描分章与高命中编码识别，配合无重影抽页式跟手覆盖翻页、跨章无缝连续滚动、可选沉浸全屏与显式跳章一步撤回。
+- **只想安静看书，不想被迫联网或上传记录** → 默认**纯本地离线**运行，不内置任何书源或订阅源，不收集阅读数据，且禁用系统自动云备份（`allowBackup="false"`）。
 
 > [!IMPORTANT]
-> 本应用不内置任何书源或订阅源，不代理任何站点请求，也不收集或上传阅读数据。所有网络能力仅在你主动导入源或开启对应功能后才会触发。
+> 本项目不内置任何书源或订阅源，不提供或代理任何第三方站点内容。所有联网能力仅在你主动导入书源 / 订阅源，或显式开启对应功能后才会触发。
 
-## Edition + Mono 新版设计
+---
 
-![Lektvo Edition + Mono：彩色书架、沉浸正文与夜间回溯](docs/design/edition-mono/Lektvo-Edition-Mono.png)
+## 界面与新设计预览
 
-围绕「隔一周再打开长篇时先认出正在读的书，想不起人物翻两句旧文，再一步回到刚才那一行」，我们完成了全新的 **Edition + Mono** 视觉与交互改版定稿：
+围绕「先认出正在读的书 → 翻两句旧文 → 一步回到刚才那一行」，我们完成了 **Edition + Mono（杂志书架与黑白阅读）** 28 屏视觉与交互改版定稿：书色只留在书架装帧、详情顶栏与书笺，正文回归纯黑白沉浸阅读。
 
-- **彩色杂志书架 + 原位前情短摘**：通栏书色大字与三列书库，无封面 TXT 本地生成字形与几何图形装帧；封面与「上次读到」短摘原位切换，续读按钮固定不动；夜间将高亮色收至局部。
-- **黑白沉浸正文 + 不断线回溯路径**：移除章首装饰印章，正文回归纯净黑白；反色选词后底部四成高度先呈现最近与最早已读出处，点击进入只读「临时回看」（暂停计时与已读记录），底部「回到第 N 章」一步返回发起字符。
-- **统一搜书与订阅 + 月度阅历与装帧书笺**：底栏收束为「书架 / 搜书 / 拾遗 / 我的」，搜书与订阅共享页头并各自恢复浏览状态；完本书笺延续该书装帧样式，预览与 1080px PNG 导出一致。
+| 彩色杂志书架 | 原位前情短摘 | 黑白沉浸正文 | 夜间人物回溯 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/design/edition-mono/thumb/cover.png" alt="彩色书架" width="190" /> | <img src="docs/design/edition-mono/thumb/recap.png" alt="原位前情短摘" width="190" /> | <img src="docs/design/edition-mono/thumb/reading.png" alt="黑白沉浸正文" width="190" /> | <img src="docs/design/edition-mono/thumb/recallDark.png" alt="夜间人物回溯" width="190" /> |
+| 通栏书色 + 本地生成装帧 | 封面原位翻出上次停读句 | 去装饰章首，只留正文 | 不遮原句，仅查已读原文 |
+
+<details>
+<summary><strong>展开查看更多新版界面（阅读工具 / 排版面板 / 月度阅历 / 装帧完本书笺）</strong></summary>
+
+<br />
+
+| 阅读工具 | 紧凑排版面板 | 月度阅历 | 装帧完本书笺 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/design/edition-mono/thumb/controls.png" alt="阅读工具" width="190" /> | <img src="docs/design/edition-mono/thumb/type.png" alt="紧凑排版面板" width="190" /> | <img src="docs/design/edition-mono/thumb/profile.png" alt="月度阅历" width="190" /> | <img src="docs/design/edition-mono/thumb/keepsake.png" alt="装帧完本书笺" width="190" /> |
+| 实时章号联动与快捷入口 | 保留半屏以上正文实时预览 | 按自然月统计时长与天数 | 延续书封装帧，导出 1080px PNG |
+
+</details>
 
 > [!NOTE]
-> **当前进度**：新版 **Edition + Mono** 自适应应用图标（含 Android 13+ 单色主题层）与官网视觉已完成更新；全套 28 屏交互设计与规格已沉淀至 [`openspec/changes/redesign-edition-mono-ui/`](openspec/changes/redesign-edition-mono-ui/)，正在按模块推进 Android Compose 端实现。克隆仓库后用浏览器直接打开 [`docs/design/edition-mono/index.html`](docs/design/edition-mono/index.html) 即可离线体验全部 28 屏交互稿（原图打包见 [`Lektvo-Edition-Mono-28.zip`](docs/design/edition-mono/Lektvo-Edition-Mono-28.zip)）。
+> **当前落地进度**：新版 **Edition + Mono** 自适应应用图标与官网已上线；全套 28 屏规格见 [`openspec/changes/redesign-edition-mono-ui/`](openspec/changes/redesign-edition-mono-ui/)，正在按模块推进 Android 端实现。克隆仓库后用浏览器直接打开 [`docs/design/edition-mono/index.html`](docs/design/edition-mono/index.html) 即可离线交互浏览全部 28 屏设计稿（高清原图包见 [`Lektvo-Edition-Mono-28.zip`](docs/design/edition-mono/Lektvo-Edition-Mono-28.zip)）。
 
-## 功能概览
+---
 
-| 模块 | 说明 |
-| --- | --- |
-| **本地 TXT** | 安全复制到内部存储并自动去重；自动识别 UTF-8 / GBK / GB18030 / UTF-16；流式按需加载大文件并快速分章 |
-| **排版与翻页** | 内置思源宋体，6 套阅读主题、3 档排版预设、4 种翻页模式（含抽页式跟手覆盖与跨章无缝滚动）、可选沉浸全屏与跳章一步撤回 |
-| **书源与订阅** | 兼容不含 JS 脚本的 Legado 书源与订阅源，支持 `legado://` 一键导入、免加书架试读、整本缓存与目录续接 |
-| **阅读记忆** | 防剧透已读范围记录、选中词回溯出场、临时原文回看、「留意 / 眉批 / 重逢」线索追踪、拾遗册与离线前情回顾 |
-| **连载养书** | 自定义攒章、字数、预计时长、目标日期、卷末或完结目标，统计真实更新趋势并后台定时提醒 |
-| **阅历与书笺** | 多轮重读独立记录与时间轴、书籍状态印记、完本书笺导出清晰 PNG 纪念图 |
-| **AI 书童** | 默认关闭；支持设备端、局域网与 OpenAI 兼容接口，可拉取远端模型列表，严守已读边界且附原文出处 |
+## 核心特性
 
-## 功能特性
+### 1. 百 MB 级本地 TXT 与精准分章
+- **安全导入与去重**：经系统文件选择器复制到内部存储，不修改原文件并自动按内容去重。
+- **高命中编码识别**：自动识别 `UTF-8`、`UTF-8 (BOM)`、`UTF-16 LE/BE`、`GBK`、`GB18030`；遇到低置信度或乱码可手动切换编码并重新分章。
+- **流式加载大文件**：按需读取正文与流式扫描目录，支持内置中文章节规则与自定义正则重扫。
 
-### 本地 TXT 阅读
-- 通过系统文件选择器导入，复制到应用内部存储，不改动原文件并自动去重。
-- 自动检测 UTF-8、UTF-8 (BOM)、UTF-16 LE/BE、GBK 与 GB18030；低置信度或遇到乱码时可手动切换编码并重新分章。
-- 针对长篇大文件按需读取正文与扫描目录，支持内置分章规则与自定义正则重扫。
+### 2. 舒适排版与顺手翻页交互
+- **独立阅读主题与预设**：内置思源宋体（可选宋体 / 黑体），提供 6 套独立阅读配色（纯白、羊皮纸、护眼、暖灰、夜灰 / 松墨、纯黑）及紧凑 / 舒适 / 宽松三档预设；调字号、行距、段距、边距与首行缩进后自动锚定源字符位置。
+- **4 种翻页模式与跟手手感**：
+  - **抽页式覆盖翻页**：顶层先绘实心底色彻底消除双页文字重影，柔边横向渐变阴影，支持横向拖拽实时跟手与连点不吞点击。
+  - **滑动**、**跨章无缝连续滚动**与**无动画**翻页，支持章边界预排缓存与轻阻尼反馈，以及点击分区和音量键翻页。
+- **可选沉浸全屏**（默认关闭）：阅读态隐藏系统状态栏与导航栏，基于刘海安全留白固定正文视口高度，呼出控制栏与显隐系统栏时正文不重排、不跳行。
+- **显式跳章一步撤回 & 紧凑面板**：目录选章、拖拽进度滑块（上方实时联动「第 X/Y 章」）或切换上下章后提供一步「回到原位置」撤回；页眉统一显示章节名；紧凑设置面板保留半屏以上正文预览；亮度「跟随系统」读取真实系统亮度防骤暗并同步弹窗 Window。
 
-### 阅读排版与交互手感
-- 内置思源宋体（可选宋体 / 黑体），阅读器独立提供 6 套配色主题（纯白、羊皮纸、护眼、暖灰、夜灰 / 松墨、纯黑）及紧凑 / 舒适 / 宽松排版预设；字号、行距、段距、页边距与首行缩进调整后自动保持当前源字符位置。
-- **4 种翻页模式与实时跟手手感**：支持经典抽页式**覆盖**（顶层实心底色零重影、柔边横向渐变阴影）、**滑动**、**跨章无缝连续滚动**与**无动画**；覆盖与滑动均支持横向拖拽实时跟手预览、快速连点不吞点击、章边界预排缓存与轻阻尼反馈，同时支持点击分区与音量键翻页。
-- **可选沉浸全屏模式**（默认关闭）：阅读态隐藏系统状态栏与导航栏，呼出控制栏时再平滑显示；基于刘海安全留白固定正文视口高度，显隐系统栏时正文不重排、不跳行。
-- **显式跳章一步撤回 & 紧凑面板**：目录选章、拖动进度滑块（上方「第 X/Y 章」实时联动）或点按上/下一章后，自动记录原位置并就近提供一步「回到原位置」撤回，与临时回看互不冲突；页眉统一显示当前章节名；排版设置面板自适应瘦身保留半屏以上正文预览；亮度「跟随系统」防骤暗并同步弹窗 Window 实时生效。
-- 书架统一管理本地书与网络书，支持宫格 / 列表视图切换、按状态筛选排序、本地搜索、真实封面缓存、默认封面及书籍信息编辑。
+### 3. 防剧透长篇阅读记忆与拾遗
+- **真实已读边界**：过滤跳章与快速翻动，仅记录有效阅读时长与真正读过的正文区间，从底层杜绝剧透。
+- **选词回溯 & 临时回看**：阅读中选中人名、物品或关键词，即刻在已读范围内回溯历史出场，支持只读「临时原文回看」并一键返回原句，不污染正式进度。
+- **留意 · 眉批 · 重逢 · 拾遗册**：为线索添加「留意」（别名、猜想、提醒间隔）或「眉批」，隔章再遇触发「重逢」提示，揭晓后可归档至单书或全局拾遗册。
+- **纯离线前情回顾**：间隔多日重拾长篇时，断网也能查看上次停读片段、近期章节与未解线索。
 
-### Legado 书源与订阅源
-- 支持 `legado://` 链接一键导入、粘贴 JSON、粘贴订阅 URL 或选择本地文件导入，按地址自动去重（不含 JavaScript 脚本规则的书源可直接使用）。
-- 搜索结果支持**免加书架直接试读**；阅读过的章节自动本地缓存，支持整本批量缓存，目录更新后自动续接阅读进度。
-- 订阅源支持分类浏览与文章阅读，记录与小说阅读进度互不干扰。
+### 4. 连载养书与 Legado 生态兼容
+- **连载养书计划**：支持攒章数、目标日期、字数、预计阅读时长、本卷结束、全书完结 6 类目标，统计真实新增章节并估算达标趋势，支持后台定时检查与通知提醒。
+- **Legado 书源与订阅源**：兼容不含 JS 脚本的 Legado 书源与订阅源（CSS 选择器、浅层 JSONPath、正则替换），支持 `legado://` 一键导入、粘贴 JSON / 订阅 URL / 本地文件导入、免加书架直接试读、已读自动缓存、整本批量缓存与独立订阅文章阅读。
 
-### 长篇阅读记忆与拾遗
-- 自动记录真正读过的正文范围与有效阅读时长，过滤跳章与快速翻动，保证回溯、回顾与书童功能不剧透。
-- 阅读时选中人名、物品或关键词，即可在已读范围内回溯历史出场并支持临时原文回看；可添加「留意」（关联别名、写下猜想、设置提醒间隔）或「眉批」。再次读到相关内容时触发「重逢」提示，线索揭晓后可归档至单书或全局「拾遗册」。
-- 间隔较久重拾长篇时，断网也能通过离线前情回顾查看上次阅读片段、近期章节与未解线索，支持临时回看原文或一键续读。
+### 5. 阅历、完本书笺与可选 AI 书童
+- **多轮阅历与完本书笺**：初读与多轮重读独立记录时间轴与状态标记（读毕 / 重温 / 三阅 / 珍藏 / 追更，可隐藏）；读毕生成完本书笺（支持隐藏读后感）并导出高清 PNG 纪念图。
+- **可选 AI 书童（默认关闭）**：支持设备端、局域网自建服务与 OpenAI 兼容接口，可拉取并筛选远端模型列表；回答附原文出处标签，支持引用预览与跳转回看；可随时停用并清空本地生成记录。
 
-### 连载养书计划
-- 可为追更的网络书设定攒章数、目标日期、字数、预计阅读时长、卷末或完结目标，随时调整、提前开看或开启新一轮。
-- 记录真实新增章节并估算更新趋势，支持手动刷新与后台定时检查，达标后发送系统通知提醒。
+---
 
-### 阅历与完本书笺
-- 初读与每次重读分别记录日期、时长与进度，可在「阅历」时间轴中回顾每本书的阅读历程。
-- 支持自动与手动阅读状态标记（读毕 / 重温 / 三阅 / 珍藏 / 追更，可隐藏）。
-- 读完后可生成「完本书笺」，记录（或导出时选择隐藏）读后感并保存高清 PNG 纪念图。
+## 性能实测
 
-### 可选 AI 书童（默认关闭）
-- 支持接入设备端、局域网自建服务或 OpenAI 兼容接口；设置页支持拉取并筛选远端模型列表。
-- 启用前明确披露服务地址、发送范围与排除项；仅发送当前已读正文与本次提问，绝不发送未读章节、半章后文、私人眉批、留意猜想或完本书笺。
-- 生成的逐章摘要、人物线索梳理与书内问答附带原文出处标签，支持预览引用片段并一键跳转回看；可随时停用并清理本地生成记录。
+以下数据全部来自仓库 [`docs/`](docs/) 下的实测与基准记录，可对照文档或运行对应单测复现：
+
+| 测试项 | 实测结果 | 详细记录 |
+| --- | --- | --- |
+| 公版长篇编码识别 | **10 / 10** 全部 `HIGH`（UTF-8 / UTF-16LE / GBK / GB18030） | [`docs/encoding-notes.md`](docs/encoding-notes.md) |
+| 20 MB（13,276 章）流式扫章堆残留 | **1.4 MB**（文件体积翻 4 倍，retained 增幅 < 1.5 MB） | [`docs/chapter-rules.md`](docs/chapter-rules.md) |
+| 200 本书架首次 emit（真机 Android 16） | **19.6 ms**（Room `combine` 流） | [`docs/bookshelf-perf.md`](docs/bookshelf-perf.md) |
+| 单本 TXT 导入平均耗时 | **8 ms**（复制 + 编码 + 分章 + 入库，200 本共 1,781 ms） | [`docs/bookshelf-perf.md`](docs/bookshelf-perf.md) |
+| 书源与订阅规则兼容性实测 | 覆盖主流无 JS Legado 源并发限流与解析边界 | [`docs/legado-sources.md`](docs/legado-sources.md) |
+
+---
 
 ## 快速安装
 
@@ -109,112 +140,110 @@
 
 ### 方式一：下载已签名 APK（推荐）
 
-前往 [GitHub Releases](https://github.com/pandasir/lektvo/releases/latest) 下载最新的 `lektvo-vX.Y.Z.apk` 并直接安装。
-
-如需校验安装包完整性，可一并下载对应的 `.sha256` 文件后在终端执行：
+前往 [GitHub Releases](https://github.com/pandasir/lektvo/releases/latest) 下载最新的 `lektvo-vX.Y.Z.apk` 并直接安装。如需校验安装包完整性，可同时下载对应的 `.sha256` 文件：
 
 ```bash
 sha256sum -c lektvo-vX.Y.Z.apk.sha256
-# macOS 也可使用：shasum -a 256 -c lektvo-vX.Y.Z.apk.sha256
+# macOS 也可使用：
+shasum -a 256 -c lektvo-vX.Y.Z.apk.sha256
 ```
 
-### 方式二：从源码构建（体验最新 `main` 分支）
+### 方式二：从源码构建最新 `main` 分支
 
-详见下方 [从源码构建](#从源码构建) 章节。
+想要抢先体验最新的阅读交互打磨与新版图标，可直接从源码构建 `lean` 包，见下方 [从源码构建与开发](#从源码构建与开发)。
 
-## 隐私与联网说明
+---
 
-应用在 `AndroidManifest.xml` 中设置了 `android:allowBackup="false"`，避免阅读数据与本地记录被自动备份到第三方云端。权限与网络行为如下：
+## 隐私与联网边界
 
-| 场景 | 是否联网 | 说明 |
-| --- | --- | --- |
+- 在 `AndroidManifest.xml` 中设置 `android:allowBackup="false"`，防止阅读记录被自动云备份。
+- 仅声明 3 项必要权限：`INTERNET`、`ACCESS_NETWORK_STATE`（按需抓取源与连接检测）、`POST_NOTIFICATIONS`（养书达标提醒）。
+
+| 功能场景 | 是否联网 | 行为说明 |
+| --- | :---: | --- |
 | 本地 TXT 阅读、排版、翻页、记忆、回顾、阅历与书笺 | 否 | 全程在设备本地处理与存储 |
-| 导入书源 / 订阅源、搜书、缓存与浏览订阅文章 | 是（仅主动触发） | 直接请求你导入的目标站点；不经过任何中转服务器 |
-| 连载养书定时检查 | 是（仅开启后） | 仅检查你设置了养书计划的网络书目录 |
-| AI 书童（设备端） | 否 | 仅在本机端侧处理 |
-| AI 书童（局域网 / OpenAI 兼容接口） | 是（仅显式启用并确认后） | 仅向你填写的地址发送已读正文片段与本次提问，不含未读内容与私人批注 |
+| 导入书源 / 订阅源、搜书、缓存与浏览订阅文章 | 是（仅主动触发） | 设备直连目标站点，无任何中转服务器 |
+| 连载养书后台检查 | 是（仅开启后） | 仅检查已配置养书计划的网络书目录 |
+| AI 书童（设备端） | 否 | 仅在本机端侧运行 |
+| AI 书童（局域网 / OpenAI 兼容接口） | 是（显式启用后） | **仅发送**当前轮次已读正文片段与本次提问；**绝不发送**未读章节、半章后文、私人眉批、留意猜想或完本书笺 |
 
-应用声明的权限仅包括 `INTERNET`、`ACCESS_NETWORK_STATE`（用于按需抓取与连接状态判断）以及 `POST_NOTIFICATIONS`（用于养书达标提醒）。
+---
 
-## 从源码构建
+## 从源码构建与开发
 
 ### 环境要求
-- **JDK 21**（编译目标为 Java 17 字节码）
-- **Android SDK**（Compile / Target SDK 35，Build-Tools 对应版本）
+- **JDK 21**（编译目标 Java 17 字节码）
+- **Android SDK**（Compile / Target SDK 35）
 
-### 构建步骤
-
-1. 克隆仓库并在根目录创建 `local.properties`，填写本机 Android SDK 路径（以 macOS Homebrew 为例）：
-
-   ```bash
-   git clone https://github.com/pandasir/lektvo.git
-   cd lektvo
-   printf "sdk.dir=/opt/homebrew/share/android-commandlinetools\n" > local.properties
-   ```
-
-   > 若本机 JDK 21 不在 `gradle.properties` 默认的 `/opt/homebrew/opt/openjdk@21/...` 路径下，可在命令中附加 `-Dorg.gradle.java.home=/path/to/jdk-21`。
-
-2. 构建精简安装包 `lean`（推荐日常使用：启用 R8 代码与资源压缩，并使用 debug 签名，与调试包共用 `applicationId`，可直接覆盖安装保留数据）：
-
-   ```bash
-   ./gradlew assembleLean
-   ```
-
-   产物路径：`app/build/outputs/apk/lean/app-lean.apk`
-
-3. 通过 ADB 安装到手机（或将 APK 传输到手机后手动安装）：
-
-   ```bash
-   adb install -r app/build/outputs/apk/lean/app-lean.apk
-   ```
-
-### 常用 Gradle 命令
+### 本地构建与安装
 
 ```bash
-# 运行本地单元测试（JUnit + Robolectric + MockWebServer）
+git clone https://github.com/pandasir/lektvo.git
+cd lektvo
+
+# 配置本机 Android SDK 路径（以 macOS Homebrew 为例）
+printf "sdk.dir=/opt/homebrew/share/android-commandlinetools\n" > local.properties
+
+# 构建 lean 包（与正式包相同的 R8 优化与资源压缩，debug 签名，可直接覆盖调试包保留数据）
+./gradlew assembleLean
+
+# 安装到已连接的 Android 设备
+adb install -r app/build/outputs/apk/lean/app-lean.apk
+```
+
+> 若本机 JDK 21 不在 `gradle.properties` 默认的 `/opt/homebrew/opt/openjdk@21/...` 路径下，可在 `./gradlew` 后附加 `-Dorg.gradle.java.home=/path/to/jdk-21`。
+
+### 常用命令
+
+```bash
+# 运行本地单元测试（JUnit 4 + Robolectric + MockWebServer）
 ./gradlew testDebugUnitTest
 
-# 构建正式签名 Release APK（需通过 gradle 属性或环境变量提供签名信息）
+# 构建正式签名 Release APK（通过 gradle 属性或环境变量传入签名信息）
 ./gradlew assembleRelease
 ```
 
-推送形如 `v*` 的标签（如 `v0.2.0`）时，GitHub Actions 会自动执行 [`.github/workflows/release.yml`](.github/workflows/release.yml) 构建签名 APK、校验签名、生成 SHA-256 与变更日志并发布 Release。
+推送形如 `v*` 的标签（例如 `v0.2.0`）时，GitHub Actions 会自动执行 [`.github/workflows/release.yml`](.github/workflows/release.yml) 完成签名构建、`apksigner` 校验、SHA-256 与变更日志发布。
 
-## 技术栈与目录结构
+### 技术栈与目录结构
 
 | 类别 | 技术选型 |
 | --- | --- |
-| 语言与 UI | Kotlin 2.1.0、Jetpack Compose（BOM 2024.12.01）、Material 3、Navigation Compose |
-| 持久化 | Room 2.7.1（Schema v9，AutoMigration 1→9）、DataStore Preferences 1.1.1 |
-| 网络与解析 | OkHttp 4.12.0、Jsoup 1.18.3、kotlinx.serialization JSON 1.7.3 |
-| 构建与测试 | AGP 8.7.3、KSP 2.1.0-1.0.29、JUnit 4、Robolectric、MockWebServer |
-
-仓库主要目录组织如下：
+| 语言与 UI | Kotlin 2.1.0 · Jetpack Compose (BOM 2024.12.01) · Material 3 · Navigation Compose |
+| 本地持久化 | Room 2.7.1（Schema v9，AutoMigration 1→9）· DataStore Preferences 1.1.1 |
+| 网络与解析 | OkHttp 4.12.0 · Jsoup 1.18.3 · kotlinx.serialization JSON 1.7.3 |
+| 构建与测试 | AGP 8.7.3 · KSP 2.1.0-1.0.29 · JUnit 4 · Robolectric · MockWebServer |
 
 ```text
 lektvo/
 ├── app/src/main/java/com/lektvo/reader/
-│   ├── domain/      # 纯业务模型与核心算法（编码检测、分章、排版、记忆、养书、书笺、书源与 AI 规则）
-│   ├── data/        # Room 数据库、DataStore、TXT 导入、书源抓取缓存、养书任务、书笺导出、AI 客户端
-│   └── ui/          # Compose 界面与 ViewModel（bookshelf、reader、memory、recap、rss、keepsake、source、settings）
+│   ├── domain/                  # 纯业务模型与核心算法（编码、分章、排版、记忆、养书、书笺、源与 AI 规则）
+│   ├── data/                    # Room、DataStore、TXT 导入、书源抓取缓存、养书任务、书笺导出、AI 客户端
+│   └── ui/                      # Compose 界面与 ViewModel（bookshelf / reader / memory / recap / rss / keepsake / source / settings）
 ├── docs/
-│   ├── design/edition-mono/  # Edition + Mono 28 屏交互设计稿与高清原图
-│   └── *.md                  # 编码、分章、书源、书架性能等真机与基准实测记录
-├── openspec/        # 功能规格与改版提案（含 Edition + Mono 改版设计）
-└── website/         # 官网源码（部署于 Cloudflare Pages：https://lektvo.pages.dev/）
+│   ├── design/edition-mono/     # Edition + Mono 28 屏交互设计稿与原图包
+│   └── *.md                     # 编码、分章、书源、书架性能实测文档
+├── openspec/                    # 功能规格与改版设计提案
+└── website/                     # 官网源码（Cloudflare Pages：https://lektvo.pages.dev/）
 ```
 
-延伸技术记录（实测数据与边界说明）：
-- [编码识别实测记录](docs/encoding-notes.md)
-- [分章规则与扫描实测](docs/chapter-rules.md)
-- [书源与订阅源实测记录](docs/legado-sources.md)
-- [书架性能记录](docs/bookshelf-perf.md)
+---
+
+## 路线图
+
+- [x] `v0.1.0` 本地百 MB TXT 流式阅读、Legado 书源 / 订阅兼容、防剧透阅读记忆、连载养书、完本书笺与可选 AI 书童
+- [x] 阅读交互深度打磨（抽页式跟手覆盖翻页、可选沉浸全屏、跳章一步撤回、紧凑面板与无骤暗亮度同步，已合入 `main`）
+- [x] **Edition + Mono** 28 屏交互设计稿定稿、自适应应用图标与官网焕新
+- [ ] **Edition + Mono** Android Compose 端界面落地（杂志书架、原位前情短摘、黑白正文、月度阅历与装帧书笺）
+- [ ] 发布下一个正式签名 Release
+
+---
 
 ## 常见问题
 
 <details>
 <summary><strong>Edition + Mono 新版设计与近期阅读打磨目前是什么状态？</strong></summary>
-<p>抽页式跟手翻页、可选沉浸全屏、跳章一步撤回、紧凑排版面板与亮度同步等阅读交互打磨，以及新版 Edition + Mono 自适应应用图标，均已合入 <code>main</code> 分支（可从源码构建 <code>lean</code> 包体验，并将在下一次正式 Release 发布）。<strong>Edition + Mono</strong> 28 屏新界面已完成 OpenSpec 规格与设计稿定稿，正在按模块推进 Android 端实现，升级时将完整保留既有书库、阅读进度、自选封面与偏好设置。</p>
+<p>抽页式跟手翻页、可选沉浸全屏、跳章一步撤回、紧凑排版面板与亮度同步，以及新版 Edition + Mono 自适应应用图标，均已合入 <code>main</code> 分支（可自行构建 <code>lean</code> 包体验，并将在下一次正式 Release 发布）。Edition + Mono 28 屏新界面已完成规格定稿，正在推进 Android 端实现，升级后将完整保留既有书库、阅读进度、自选封面与偏好设置。</p>
 </details>
 
 <details>
@@ -234,11 +263,21 @@ lektvo/
 
 <details>
 <summary><strong><code>lean</code> 包和 <code>release</code> 包有什么区别？</strong></summary>
-<p>两者都启用了相同的 R8 混淆与资源压缩配置，体积极接近且性能一致；区别在于 <code>lean</code> 使用 debug 签名以便本地构建和覆盖调试包保留数据，<code>release</code> 使用正式发布密钥签名（GitHub Releases 提供的即是签名后的 Release 包）。</p>
+<p>两者启用了完全相同的 R8 混淆与资源压缩配置，体积和性能一致；区别在于 <code>lean</code> 使用 debug 签名以便本地构建和覆盖调试包保留数据，<code>release</code> 使用正式发布密钥签名（GitHub Releases 提供的是正式签名包）。</p>
 </details>
 
-## 致谢与说明
+---
+
+## 参与贡献
+
+欢迎通过 [Issues](https://github.com/pandasir/lektvo/issues) 反馈 Bug、编码 / 分章样本或交互建议，也欢迎直接提交 Pull Request：
+
+1. Fork 本仓库并从 `main` 创建特性分支。
+2. 修改涉及行为或规格调整时，请同步参考 [`openspec/`](openspec/) 中的对应规格。
+3. 提交前请确保本地单元测试通过：`./gradlew testDebugUnitTest`。
+
+## 致谢与许可
 
 - 书源与订阅源格式兼容生态参考自开源项目 [Legado（阅读）](https://github.com/gedoor/legado)。
-- 内置字体为 Adobe [Source Han Serif（思源宋体）](https://github.com/adobe-fonts/source-han-serif)，遵循 SIL Open Font License 1.1（完整许可文本见 [`app/src/main/res/raw/source_han_serif_license.txt`](app/src/main/res/raw/source_han_serif_license.txt)）。
-- 本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`，源码可见协议；除排除方外允许自由使用、修改、分发与商用，完整条款见根目录 [`LICENSE`](LICENSE)）。
+- 内置字体为 Adobe [Source Han Serif（思源宋体）](https://github.com/adobe-fonts/source-han-serif)，遵循 **SIL Open Font License 1.1**（完整许可见 [`app/src/main/res/raw/source_han_serif_license.txt`](app/src/main/res/raw/source_han_serif_license.txt)）。
+- 本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`LicenseRef-MITNC-1.0`，源码可见协议；除排除方外允许自由使用、修改、分发与商用，完整条款见根目录 [`LICENSE`](LICENSE)）。

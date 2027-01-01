@@ -14,6 +14,9 @@
   <a href="https://github.com/pandasir/lektvo/actions/workflows/release.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/pandasir/lektvo/release.yml?style=flat-square&label=Release%20CI" alt="Release CI" />
   </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MITNC--1.0-FF593D?style=flat-square" alt="License MITNC-1.0" />
+  </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.1" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -212,4 +215,4 @@ app/src/main/java/com/lektvo/reader/
 
 - 书源与订阅源格式兼容生态参考自开源项目 [Legado（阅读）](https://github.com/gedoor/legado)。
 - 内置字体为 Adobe [Source Han Serif（思源宋体）](https://github.com/adobe-fonts/source-han-serif)，遵循 SIL Open Font License 1.1（完整许可文本见 [`app/src/main/res/raw/source_han_serif_license.txt`](app/src/main/res/raw/source_han_serif_license.txt)）。
-- 当前仓库根目录尚未添加开源许可证文件，如需二次分发或商用请联系仓库作者。
+- 本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`，源码可见协议；除排除方外允许自由使用、修改、分发与商用，完整条款见根目录 [`LICENSE`](LICENSE)）。

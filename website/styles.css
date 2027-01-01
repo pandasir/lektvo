@@ -2041,6 +2041,16 @@ code {
   color: var(--ink-subtle);
 }
 
+.footer-bottom a {
+  color: var(--ink-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.footer-bottom a:hover {
+  color: var(--poppy-text);
+}
+
 /* ---- 滚动渐入（仅对首屏以下元素启用，默认始终可见避免白屏） ---- */
 .reveal {
   opacity: 1;

@@ -11,14 +11,14 @@ plugins {
 val releaseVersionName = providers.gradleProperty("appVersionName")
     .orNull
     ?.takeIf { it.isNotBlank() }
-    ?: "0.1.0"
+    ?: "1.0.0"
 val releaseVersionCode = providers.gradleProperty("appVersionCode")
     .orNull
     ?.takeIf { it.isNotBlank() }
     ?.let { raw ->
         raw.toIntOrNull() ?: error("Invalid appVersionCode: '$raw'")
     }
-    ?: 1
+    ?: 1000099
 
 val releaseStoreFile = providers.gradleProperty("releaseStoreFile")
     .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PATH"))
